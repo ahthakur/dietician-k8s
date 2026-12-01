@@ -23,7 +23,7 @@ from db import (
 logger = logging.getLogger("dietician.meal_engine")
 
 API_URL = "https://api.anthropic.com/v1/messages"
-MODEL = "claude-sonnet-4-5-20250929"
+MODEL = "claude-sonnet-5-5"
 
 
 async def _call_claude(prompt: str, system: str = "", max_tokens: int = 1500) -> str:
