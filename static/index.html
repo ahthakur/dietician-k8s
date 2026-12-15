@@ -80,6 +80,7 @@ body{font-family:'DM Sans',sans-serif;background:rgb(var(--bg));color:#fff;min-h
 .workout-bar{padding:12px 16px;border-radius:var(--radius-sm);font-size:13px;font-weight:500;margin-bottom:20px;display:flex;align-items:center;gap:10px;animation:fadeSlideIn 400ms var(--ease-out) both}
 @keyframes fadeSlideIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
 .wb-active{background:linear-gradient(135deg,rgba(251,146,60,0.12) 0%,rgba(251,146,60,0.04) 100%);border:1px solid rgba(251,146,60,0.2);color:#FB923C}
+.wb-none{background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);color:rgba(255,255,255,0.4)}
 .wb-rest{background:linear-gradient(135deg,rgba(74,222,128,0.08) 0%,rgba(74,222,128,0.02) 100%);border:1px solid rgba(74,222,128,0.15);color:var(--green)}
 /* ── Timeline ────────────────────────────────── */
 .timeline{margin-top:28px}
@@ -308,7 +309,10 @@ async function apiFetch(p,o={}){
 const hdrs={"X-Timezone":USER_TZ,...(o.headers||{})};
 const r=await fetch(p,{...o,headers:hdrs});
 if(r.status===401){showLogin();throw new Error("Not authenticated")}
-if(!r.ok)throw new Error(`${r.status}`);return r}
+if(!r.ok){let d="";try{d=(await r.clone().json()).detail||""}catch(_){d=(await r.text().catch(()=>"")).slice(0,200)}throw new Error(`${r.status}${d?": "+d:""}`)}return r}
+
+// Report a failure to the server log; best effort, never throws.
+function reportClientError(where,err){try{fetch("/api/client-error",{method:"POST",headers:{"Content-Type":"application/json","X-Timezone":USER_TZ},body:JSON.stringify({where,message:String(err&&err.message||err).slice(0,1000)})}).catch(()=>{})}catch(_){}}
 
 function toast(msg,color){const e=document.getElementById("toast");e.textContent=msg;e.style.background=color||"rgba(59,130,246,0.9)";e.classList.remove("hidden","hiding");void e.offsetWidth;e.classList.add("show");clearTimeout(e._t);e._t=setTimeout(()=>{e.classList.add("hiding");e.classList.remove("show");setTimeout(()=>{e.classList.add("hidden");e.classList.remove("hiding")},200)},3500)}
 
@@ -393,8 +397,10 @@ const srcIcon=S.today.workout?.source==='apple_health'?' 🍎':'';
 if(S.today.is_vacation){
 h+=`<div class="workout-bar" style="background:rgba(251,191,36,0.1);border-color:rgba(251,191,36,0.2);cursor:pointer" onclick="toggleVacation()">🏖️ Vacation Day — tracking paused<span style="float:right;opacity:0.4">✕</span></div>`}
 else{
-if(S.today.workout&&S.today.workout.label!=='Rest Day'&&S.today.workout.duration_min>0){h+=`<div class="workout-bar wb-active" onclick="showWorkoutModal()" style="cursor:pointer">🔥 ${S.today.workout.label}${S.today.workout.calories_burned?` · ${S.today.workout.calories_burned} cal burned${srcIcon}`:''}${S.today.is_social?' · 🍷 Social evening':''}<span style="float:right;opacity:0.4">✏️</span></div>`}
-else{h+=`<div class="workout-bar wb-rest" onclick="showWorkoutModal()" style="cursor:pointer">🧘 Rest Day<span style="float:right;opacity:0.4">✏️</span></div>`}
+const wk=S.today.workout;
+if(wk&&!wk.inherited&&wk.label!=='Rest Day'&&wk.duration_min>0){h+=`<div class="workout-bar wb-active" onclick="showWorkoutModal()" style="cursor:pointer">🔥 ${S.today.workout.label}${S.today.workout.calories_burned?` · ${S.today.workout.calories_burned} cal burned${srcIcon}`:''}${S.today.is_social?' · 🍷 Social evening':''}<span style="float:right;opacity:0.4">✏️</span></div>`}
+else if(S.today.is_rest_day){h+=`<div class="workout-bar wb-rest" onclick="showWorkoutModal()" style="cursor:pointer">🧘 Rest Day<span style="float:right;opacity:0.4">✏️</span></div>`}
+else{h+=`<div class="workout-bar wb-none" onclick="showWorkoutModal()" style="cursor:pointer">🏋️ No workout yet${S.today.is_social?' · 🍷 Social evening':''}<span style="float:right;opacity:0.4">＋</span></div>`}
 }
 
 
@@ -857,8 +863,10 @@ toast("Analyzing your plate...","rgba(59,130,246,0.9)");
 const fd=new FormData();fd.append("file",f);
 try{const r=await apiFetch("/api/photo/food",{method:"POST",body:fd});const d=await r.json();
 if(d.analysis){showFoodReviewModal(d.analysis)}
-else{toast("Could not analyze photo","rgba(239,68,68,0.9)")}
-}catch(e){toast("Photo analysis failed","rgba(239,68,68,0.9)")}}
+else{toast("Could not analyze photo","rgba(239,68,68,0.9)");reportClientError("snapPlate","no analysis in response")}
+}catch(err){const info=`${err.message||err} (${f.type||"unknown type"}, ${(f.size/1048576).toFixed(1)} MB)`;
+toast(`Photo analysis failed: ${err.message||err}`,"rgba(239,68,68,0.9)");reportClientError("snapPlate",info)}
+finally{e.target.value=""}}
 
 function showFoodReviewModal(a){
 const mc=document.getElementById("modalContainer");

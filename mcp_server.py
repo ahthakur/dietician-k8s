@@ -49,10 +49,16 @@ def _user_id() -> str:
 
 
 def _call(fn, *args, **kwargs):
+    user_id = _user_id()
     try:
-        return fn(_user_id(), *args, **kwargs)
+        return fn(user_id, *args, **kwargs)
     except tools.ToolError as e:
+        # Rejected input still reaches the client as an HTTP 200, so this log is the only trace.
+        logger.warning("MCP tool %s rejected for user %s: %s", fn.__name__, user_id, e)
         raise MCPToolError(str(e)) from e
+    except Exception:
+        logger.exception("MCP tool %s failed for user %s", fn.__name__, user_id)
+        raise
 
 
 # ── Server ───────────────────────────────────────

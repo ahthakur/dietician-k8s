@@ -81,8 +81,9 @@ def _resolve_workout(user_id, day):
 
 
 def _is_rest(workout):
-    # Matches the frontend: no workout, a "Rest Day" entry, or zero duration.
-    return not workout or workout.get("label") == REST_DAY_LABEL or not workout.get("duration_min")
+    # Only a rest day the user marked for this day counts. No workout yet, or one carried
+    # over from an earlier day, is not a rest day: the day's workout may still sync.
+    return bool(workout) and not workout.get("inherited") and workout.get("label") == REST_DAY_LABEL
 
 
 def compute_day(user_id, day):
@@ -97,7 +98,7 @@ def compute_day(user_id, day):
         "day_name": date.fromisoformat(day).strftime("%A"),
         "workout": workout,
         "is_social": date.fromisoformat(day).weekday() in SOCIAL_DAYS,
-        "is_rest_day": workout is None,
+        "is_rest_day": _is_rest(workout),
         "is_vacation": db.is_vacation(user_id, day),
         "totals": totals,
         "entries": entries,

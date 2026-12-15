@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import tools
 import mcp_auth
@@ -467,12 +467,26 @@ async def photo_analyze_meal(request: Request, file: UploadFile = File(...)):
     contents = await file.read()
     b64 = base64.b64encode(contents).decode("utf-8")
     media_type = file.content_type or "image/jpeg"
+    logger.info(f"Food photo from {user_id}: {len(contents)} bytes, {media_type}")
     try:
         result = await analyze_food_photo(b64, media_type)
         return {"status": "analyzed", "analysis": result}
     except Exception as e:
-        logger.error(f"Food photo analysis failed: {e}")
+        logger.exception(f"Food photo analysis failed for {user_id} ({len(contents)} bytes, {media_type}): {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+class ClientErrorReport(BaseModel):
+    where: str = Field(max_length=100)
+    message: str = Field(max_length=1000)
+
+
+@app.post("/api/client-error")
+async def client_error(req: ClientErrorReport, request: Request):
+    """The browser reports failures the server never saw (e.g. an upload blocked on the way)."""
+    user_id = require_auth(request)
+    logger.warning(f"Client error from {user_id} in {req.where}: {req.message}")
+    return {"status": "logged"}
+
 
 @app.post("/api/photo/fridge")
 async def analyze_fridge(request: Request, file: UploadFile = File(...)):

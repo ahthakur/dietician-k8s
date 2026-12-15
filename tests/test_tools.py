@@ -71,6 +71,27 @@ def test_workout_raises_target_and_day_types():
     assert db.get_workout("alice", tools.get_user_today("alice")) is None   # rest day undone
 
 
+def test_rest_day_only_when_marked():
+    today = tools.get_user_today("alice")
+    yesterday = str(date.fromisoformat(today) - timedelta(days=1))
+    assert tools.get_today("alice")["day_type"] == "normal"          # nothing logged: not a rest day
+    assert tools.compute_day("alice", today)["is_rest_day"] is False
+    tools.set_day_type("alice", yesterday, "rest")
+    assert tools.get_today("alice")["day_type"] == "normal"          # yesterday's rest doesn't carry over
+    assert tools.compute_day("alice", today)["is_rest_day"] is False
+    tools.set_day_type("alice", None, "rest")
+    assert tools.compute_day("alice", today)["is_rest_day"] is True
+
+
+def test_client_error_report(client, caplog):
+    assert client.post("/api/client-error", json={"where": "snapPlate", "message": "x"}).status_code == 401
+    login(client, "alice")
+    with caplog.at_level("WARNING", logger="dietician.server"):
+        r = client.post("/api/client-error", json={"where": "snapPlate", "message": "403: blocked (image/heic, 4.2 MB)"})
+    assert r.status_code == 200
+    assert "snapPlate: 403: blocked (image/heic, 4.2 MB)" in caplog.text
+
+
 def test_weight_and_fridge():
     assert tools.log_weight("alice", 158.4)["latest_weight"]["weight"] == 158.4
     tools.add_fridge_items("alice", [{"name": "Paneer", "quantity": "200g", "category": "dairy"},
