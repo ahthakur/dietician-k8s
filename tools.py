@@ -153,6 +153,8 @@ def compute_history(user_id, days, ref_date):
         "start": start,
         "end": end,
         "weight": db.get_weight_range(user_id, start, end),
+        "trend": energy.weight_trend(user_id, start, end),
+        "calibration": energy.calibration(user_id, ref_date),
     }
 
 
@@ -244,13 +246,15 @@ def get_progress(user_id, days=7):
             # Negative deficit = under TDEE. 3500 cal ≈ 1 lb.
             "est_weight_change_lbs": round(total_deficit / 3500, 1),
             "drinks": sum(d["drinks"] for d in active),
-            "note": "deficit = calories eaten - (TDEE + workout). Negative is a deficit. Today may be incomplete.",
+            "note": "deficit = calories eaten - that day's burn. Negative is a deficit. Today may be incomplete.",
         },
         "weight": {
             "entries": weights,
             "change": round(weights[-1]["weight"] - weights[0]["weight"], 1) if len(weights) >= 2 else None,
             "goal": (db.get_user(user_id) or {}).get("weight_target"),
+            "trend_latest": h["trend"][-1]["trend"] if h["trend"] else None,
         },
+        "burn_calibration": h["calibration"],
     }
 
 

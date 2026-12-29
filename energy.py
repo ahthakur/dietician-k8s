@@ -16,6 +16,7 @@ Deficits here are positive numbers (burn - eaten). compute_history keeps its old
 (eaten - burn, negative = deficit) for the Analysis tab.
 """
 
+import time
 from datetime import date, timedelta
 
 import db
@@ -31,10 +32,29 @@ FLOORS = {"m": 1500, "f": 1200}
 DEFAULT_FLOOR = 1200
 TYPICAL_WINDOW_DAYS = 14      # recent days averaged to estimate the rest of the week's activity
 CARRY_MAX = 1000              # most of last week's shortfall carried into this week
+CALIBRATION_DAYS = 28         # window before the week used to check burn against the weight trend
+CALIBRATION_MIN_LOGGED = 14   # logged food days needed in the window
+CALIBRATION_MIN_WEIGHINS = 4
+CALIBRATION_LIMIT = 0.15      # burn is never adjusted by more than +-15%
+TREND_ALPHA = 0.1             # weight trend smoothing (exponential moving average per day)
 
 
-def profile(user_id, ref_day):
-    """Rest burn and floor for a user. complete=False means the old TDEE fallback is in use."""
+def profile(user_id, ref_day, calibrate=True):
+    """Rest burn and floor for a user. complete=False means the old TDEE fallback is in use.
+
+    With calibrate, rest burn and counted activity are scaled by calibration() (learned
+    from the weight trend), reported as "adjust".
+    """
+    prof = _base_profile(user_id, ref_day)
+    adjust = calibration(user_id, ref_day)["adjust"] if calibrate and prof["complete"] else 1.0
+    prof["adjust"] = adjust
+    if adjust != 1.0:
+        prof["rest"] = round(prof["rest"] * adjust)
+        prof["sedentary"] = round(prof["sedentary"] * adjust)
+    return prof
+
+
+def _base_profile(user_id, ref_day):
     user = db.get_user(user_id) or {}
     w = db.get_latest_weight(user_id)
     kg = w["weight"] * LB_TO_KG if w and w["weight"] else None
@@ -51,6 +71,73 @@ def profile(user_id, ref_day):
     return {"complete": False, "bmr": None, "rest": tdee, "sedentary": 0, "kg": kg, "floor": floor}
 
 
+_calibration_cache = {}
+
+
+def calibration(user_id, ref_day):
+    """How far off the burn estimate has been, from the 28 days before ref_day's week.
+
+    Implied burn = average logged intake - (weight trend slope x 3,500 per lb). The
+    adjustment moves halfway from 1.0 toward implied / predicted, scaled down when fewer
+    days were logged, and stays within +-15%. Needs 14 logged days and 4 weigh-ins over at
+    least 14 days; otherwise 1.0. Cached per user and week for an hour.
+    """
+    d0 = date.fromisoformat(ref_day)
+    week_start = d0 - timedelta(days=d0.weekday())
+    key = (db.DB_PATH, user_id, str(week_start))
+    hit = _calibration_cache.get(key)
+    if hit and time.time() - hit[0] < 3600:      # late logs for last week still count within the hour
+        return hit[1]
+    end = week_start - timedelta(days=1)
+    start = end - timedelta(days=CALIBRATION_DAYS - 1)
+    result = {"adjust": 1.0, "status": "learning", "logged_days": 0, "weigh_ins": 0}
+    weights = db.get_weight_range(user_id, str(start), str(end))
+    food = db.get_food_totals_range(user_id, str(start), str(end))
+    vacation = db.get_vacation_range(user_id, str(start), str(end))
+    logged = {d: v["calories"] for d, v in food.items() if d not in vacation}
+    result.update(logged_days=len(logged), weigh_ins=len(weights))
+    span = ((date.fromisoformat(weights[-1]["log_date"]) - date.fromisoformat(weights[0]["log_date"])).days
+            if len(weights) >= 2 else 0)
+    if len(logged) >= CALIBRATION_MIN_LOGGED and len(weights) >= CALIBRATION_MIN_WEIGHINS and span >= 14:
+        xs = [(date.fromisoformat(w["log_date"]) - start).days for w in weights]
+        ys = [w["weight"] for w in weights]
+        mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+        slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sum((x - mx) ** 2 for x in xs)   # lb/day
+        base = _base_profile(user_id, str(week_start))
+        base["adjust"] = 1.0
+        burns = day_burns(user_id, str(start), str(end), base)
+        predicted = sum(burns[d]["burn"] for d in logged) / len(logged)
+        implied = sum(logged.values()) / len(logged) - slope * 3500
+        ratio = implied / predicted if predicted else 1.0
+        confidence = min(1.0, len(logged) / 21)
+        adjust = 1 + 0.5 * confidence * (ratio - 1)
+        adjust = max(1 - CALIBRATION_LIMIT, min(1 + CALIBRATION_LIMIT, adjust))
+        result.update(adjust=round(adjust, 3), status="calibrated", lb_per_week=round(slope * 7, 2),
+                      predicted_burn=round(predicted), implied_burn=round(implied))
+    _calibration_cache[key] = (time.time(), result)
+    return result
+
+
+def weight_trend(user_id, start, end):
+    """Smoothed daily weight (exponential moving average; days between weigh-ins carry the
+    last weight), so one salty or boozy day doesn't read as a gain."""
+    first = db.get_weight_range(user_id, "0000-01-01", end)
+    if not first:
+        return []
+    trend, last, out = None, None, []
+    by_day = {w["log_date"]: w["weight"] for w in first}
+    d, stop = date.fromisoformat(first[0]["log_date"]), date.fromisoformat(end)
+    while d <= stop:
+        ds = str(d)
+        if ds in by_day:
+            last = by_day[ds]
+        trend = last if trend is None else trend + TREND_ALPHA * (last - trend)
+        if ds >= start:
+            out.append({"date": ds, "trend": round(trend, 1)})
+        d += timedelta(days=1)
+    return out
+
+
 def counted_activity(prof, activity, workout):
     """Activity calories to count for a day, or None if the day has no activity data."""
     ae = (activity or {}).get("active_energy") or 0
@@ -64,7 +151,7 @@ def counted_activity(prof, activity, workout):
     if not (ae or steps or manual):
         return None
     step_kcal = steps * STRIDE_KM * WALK_KCAL_PER_KG_KM * prof["kg"] if prof["kg"] else 0
-    return round(max(ACTIVITY_FACTOR * ae, step_kcal + ACTIVITY_FACTOR * manual))
+    return round(max(ACTIVITY_FACTOR * ae, step_kcal + ACTIVITY_FACTOR * manual) * prof.get("adjust", 1.0))
 
 
 def _ranges(user_id, start, end):

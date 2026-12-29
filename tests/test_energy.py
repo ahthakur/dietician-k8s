@@ -188,3 +188,46 @@ def test_event_routes(client):
     r = client.put("/api/usual-events", json={"events": [{"weekday": 4, "label": "Drinks", "calories": 600}]})
     assert r.json()["usual_events"] == [{"weekday": 4, "label": "Drinks", "calories": 600}]
     assert client.get("/api/usual-events").json()["usual_events"][0]["label"] == "Drinks"
+
+
+# ── Phase 5: calibration from the weight trend ──
+
+def _history(uid, eat, lb_per_week, days=28):
+    """`days` of logs before MONDAY: eating `eat` a day, weight falling `lb_per_week`."""
+    for i in range(1, days + 1):
+        db.add_food_log_entry(day(-i), uid, "meals", eat, 120)
+    for i in range(days, 0, -4):
+        db.log_weight(uid, day(-i), round(205 - lb_per_week / 7 * (days - i), 2))
+
+
+def test_calibration_learns_a_higher_or_lower_burn():
+    set_profile()
+    base = energy.profile("alice", MONDAY, calibrate=False)
+    burn = base["rest"] + base["sedentary"]
+    # Losing 1.5 lb/week while eating 500 under the estimate: real burn is ~250/day higher.
+    _history("alice", burn - 500, 1.5)
+    c = energy.calibration("alice", MONDAY)
+    assert c["status"] == "calibrated" and c["adjust"] > 1
+    assert abs(c["implied_burn"] - (burn - 500 + 750)) < 15
+    now = energy.profile("alice", MONDAY, calibrate=False)          # latest weight is lower now
+    assert energy.profile("alice", MONDAY)["rest"] == round(now["rest"] * c["adjust"])
+    # Not losing at all on the same intake: burn is lower than estimated, capped at -15%.
+    set_profile("bob")
+    _history("bob", burn - 1500, 0.0)
+    assert energy.calibration("bob", MONDAY)["adjust"] == 0.85
+
+
+def test_calibration_waits_for_enough_data():
+    set_profile()
+    _history("alice", 1800, 1.0, days=10)
+    c = energy.calibration("alice", MONDAY)
+    assert c["status"] == "learning" and c["adjust"] == 1.0
+
+
+def test_weight_trend_smooths_a_spike():
+    set_profile()                                        # 205 on day(-30)
+    db.log_weight("alice", day(-2), 209)                 # salty dinner spike
+    db.log_weight("alice", day(-1), 205)
+    t = energy.weight_trend("alice", day(-3), day(-1))
+    assert [x["date"] for x in t] == [day(-3), day(-2), day(-1)]
+    assert t[0]["trend"] == 205 and t[1]["trend"] == 205.4 and t[2]["trend"] <= 205.4   # a 4 lb spike moves the trend 0.4
