@@ -144,6 +144,41 @@ def init_db():
             PRIMARY KEY (user_id, event_date)
         );
 
+        -- Household recipe library. household_id is the resolved fridge ID (get_fridge_id),
+        -- so a shared fridge also shares recipes and meal plans. Totals are for the whole recipe.
+        CREATE TABLE IF NOT EXISTS recipes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            household_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            source TEXT DEFAULT '',
+            servings REAL DEFAULT 4,
+            ingredients TEXT DEFAULT '[]',
+            steps TEXT DEFAULT '[]',
+            tags TEXT DEFAULT '[]',
+            calories INTEGER DEFAULT 0,
+            protein REAL DEFAULT 0,
+            fiber REAL DEFAULT 0,
+            cooked_weight_g REAL DEFAULT 0,
+            notes TEXT DEFAULT '',
+            created_by TEXT DEFAULT '',
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_recipes_household ON recipes(household_id);
+
+        -- One meal plan per household per week (week_start = Monday). JSON columns hold the
+        -- generated plan, grocery list (with checked state) and prep-day schedule.
+        CREATE TABLE IF NOT EXISTS meal_plans (
+            household_id TEXT NOT NULL,
+            week_start TEXT NOT NULL,
+            plan TEXT NOT NULL,
+            grocery TEXT DEFAULT '[]',
+            prep TEXT DEFAULT '[]',
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now')),
+            PRIMARY KEY (household_id, week_start)
+        );
+
         CREATE TABLE IF NOT EXISTS vacation_days (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id TEXT NOT NULL,
@@ -716,6 +751,124 @@ def set_usual_events(user_id, events):
                  (json.dumps(events), user_id))
     conn.commit()
     conn.close()
+
+
+# ── Recipes ─────────────────────────────────────
+
+_RECIPE_JSON = ("ingredients", "steps", "tags")
+_RECIPE_FIELDS = ("title", "source", "servings", "ingredients", "steps", "tags", "calories", "protein",
+                  "fiber", "cooked_weight_g", "notes")
+
+
+def _recipe_row(r):
+    d = dict(r)
+    for k in _RECIPE_JSON:
+        try:
+            d[k] = json.loads(d.get(k) or "[]")
+        except ValueError:
+            d[k] = []
+    return d
+
+
+def _recipe_values(fields):
+    return [json.dumps(fields[k]) if k in _RECIPE_JSON else fields[k] for k in fields]
+
+
+def add_recipe(household_id, created_by, **fields):
+    fields = {k: v for k, v in fields.items() if k in _RECIPE_FIELDS}
+    conn = get_conn()
+    cur = conn.execute(
+        f"INSERT INTO recipes (household_id, created_by, {', '.join(fields)}) VALUES (?, ?, {', '.join('?' for _ in fields)})",
+        (household_id, created_by, *_recipe_values(fields)),
+    )
+    conn.commit()
+    conn.close()
+    return cur.lastrowid
+
+
+def update_recipe(household_id, recipe_id, **fields):
+    fields = {k: v for k, v in fields.items() if k in _RECIPE_FIELDS}
+    if not fields:
+        return get_recipe(household_id, recipe_id) is not None
+    conn = get_conn()
+    cur = conn.execute(
+        f"UPDATE recipes SET {', '.join(f'{k} = ?' for k in fields)}, updated_at = datetime('now') "
+        "WHERE id = ? AND household_id = ?",
+        (*_recipe_values(fields), recipe_id, household_id),
+    )
+    conn.commit()
+    conn.close()
+    return cur.rowcount > 0
+
+
+def get_recipe(household_id, recipe_id):
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM recipes WHERE id = ? AND household_id = ?", (recipe_id, household_id)).fetchone()
+    conn.close()
+    return _recipe_row(row) if row else None
+
+
+def list_recipes(household_id):
+    conn = get_conn()
+    rows = conn.execute("SELECT * FROM recipes WHERE household_id = ? ORDER BY updated_at DESC, id DESC",
+                        (household_id,)).fetchall()
+    conn.close()
+    return [_recipe_row(r) for r in rows]
+
+
+def delete_recipe(household_id, recipe_id):
+    conn = get_conn()
+    cur = conn.execute("DELETE FROM recipes WHERE id = ? AND household_id = ?", (recipe_id, household_id))
+    conn.commit()
+    conn.close()
+    return cur.rowcount > 0
+
+
+def get_household_members(user_id):
+    """Everyone sharing the user's fridge (household), or just the user."""
+    user = get_user(user_id)
+    if not user:
+        return []
+    if not user.get("fridge_group"):
+        return [user]
+    conn = get_conn()
+    rows = conn.execute("SELECT * FROM users WHERE fridge_group = ? ORDER BY created_at", (user["fridge_group"],)).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+# ── Meal plans ──────────────────────────────────
+
+def save_meal_plan(household_id, week_start, plan, grocery, prep):
+    conn = get_conn()
+    conn.execute(
+        """INSERT INTO meal_plans (household_id, week_start, plan, grocery, prep) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(household_id, week_start) DO UPDATE SET plan = excluded.plan, grocery = excluded.grocery,
+           prep = excluded.prep, updated_at = datetime('now')""",
+        (household_id, week_start, json.dumps(plan), json.dumps(grocery), json.dumps(prep)),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_meal_plan(household_id, week_start):
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM meal_plans WHERE household_id = ? AND week_start = ?",
+                       (household_id, week_start)).fetchone()
+    conn.close()
+    if not row:
+        return None
+    return {"week_start": row["week_start"], "plan": json.loads(row["plan"]), "grocery": json.loads(row["grocery"]),
+            "prep": json.loads(row["prep"]), "updated_at": row["updated_at"]}
+
+
+def set_grocery(household_id, week_start, grocery):
+    conn = get_conn()
+    cur = conn.execute("UPDATE meal_plans SET grocery = ?, updated_at = datetime('now') WHERE household_id = ? AND week_start = ?",
+                       (json.dumps(grocery), household_id, week_start))
+    conn.commit()
+    conn.close()
+    return cur.rowcount > 0
 
 
 def update_user_body(google_id, sex=None, birth_year=None, height_cm=None):

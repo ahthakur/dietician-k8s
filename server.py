@@ -21,6 +21,8 @@ from starlette.middleware.sessions import SessionMiddleware
 from pydantic import BaseModel, Field
 
 import tools
+import recipes
+import meal_engine
 import mcp_auth
 import mcp_server
 from config import HOST, PORT, ANTHROPIC_API_KEY, WORKOUTS, SOCIAL_DAYS, SESSION_SECRET, SYNC_TOKEN
@@ -308,6 +310,14 @@ def _tool(fn, *args):
         raise HTTPException(status_code=400, detail=str(e))
 
 
+def _tool404(fn, *args):
+    """Like _tool, but a missing (or someone else's) record is a 404."""
+    try:
+        return fn(*args)
+    except tools.ToolError as e:
+        raise HTTPException(status_code=404 if str(e).startswith("No recipe") else 400, detail=str(e))
+
+
 @app.put("/api/events/{event_date}")
 async def put_event(event_date: str, req: EventRequest, request: Request):
     user_id = require_auth(request)
@@ -538,6 +548,92 @@ async def photo_analyze_meal(request: Request, file: UploadFile = File(...)):
     except Exception as e:
         logger.exception(f"Food photo analysis failed for {user_id} ({len(contents)} bytes, {media_type}): {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+# ── Recipes ──────────────────────────────────────
+
+class RecipeImportRequest(BaseModel):
+    text: Optional[str] = Field(None, max_length=30000)
+    url: Optional[str] = Field(None, max_length=2000)
+
+class RecipeLogRequest(BaseModel):
+    grams: Optional[float] = None
+    servings: Optional[float] = None
+    date: Optional[str] = None
+
+class CookedWeightRequest(BaseModel):
+    grams: float
+
+
+async def _draft_from(user_id, text="", image_b64="", media_type="", source=""):
+    if not ANTHROPIC_API_KEY:
+        raise HTTPException(status_code=500, detail="ANTHROPIC_API_KEY not configured")
+    try:
+        draft = await meal_engine.extract_recipe(text=text, image_b64=image_b64, media_type=media_type)
+    except Exception as e:
+        logger.exception(f"Recipe import failed for {user_id}: {e}")
+        raise HTTPException(status_code=502, detail="Couldn't read a recipe from that. Try pasting the text.")
+    if draft.get("error"):
+        raise HTTPException(status_code=400, detail=str(draft["error"])[:200])
+    if source and source not in (draft.get("source") or ""):
+        draft["source"] = ((draft.get("source") or "") + " " + source).strip()
+    # Validated and totalled, but not saved: the user reviews it first.
+    return {"draft": _tool(recipes.clean_recipe, draft)}
+
+
+@app.post("/api/recipes/import")
+async def import_recipe(req: RecipeImportRequest, request: Request):
+    user_id = require_auth(request)
+    if req.url:
+        text = await asyncio.to_thread(_tool, recipes.fetch_page_text, req.url.strip())
+        return await _draft_from(user_id, text=text, source=req.url.strip())
+    if req.text and req.text.strip():
+        return await _draft_from(user_id, text=req.text)
+    raise HTTPException(status_code=400, detail="Paste recipe text or a link.")
+
+@app.post("/api/recipes/import-photo")
+async def import_recipe_photo(request: Request, file: UploadFile = File(...)):
+    user_id = require_auth(request)
+    contents = await file.read()
+    logger.info(f"Recipe photo from {user_id}: {len(contents)} bytes, {file.content_type}")
+    return await _draft_from(user_id, image_b64=base64.b64encode(contents).decode("utf-8"),
+                             media_type=file.content_type or "image/jpeg")
+
+@app.get("/api/recipes")
+async def get_recipes(request: Request, query: Optional[str] = None, tag: Optional[str] = None):
+    user_id = require_auth(request)
+    return recipes.list_recipes(user_id, query, tag)
+
+@app.post("/api/recipes")
+async def create_recipe(request: Request):
+    user_id = require_auth(request)
+    return _tool(recipes.save_recipe, user_id, await request.json())
+
+@app.get("/api/recipes/{recipe_id}")
+async def get_recipe_route(recipe_id: int, request: Request, meal: Optional[str] = None):
+    user_id = require_auth(request)
+    return _tool404(recipes.get_recipe, user_id, recipe_id, meal)
+
+@app.put("/api/recipes/{recipe_id}")
+async def edit_recipe(recipe_id: int, request: Request):
+    user_id = require_auth(request)
+    return _tool404(recipes.update_recipe, user_id, recipe_id, await request.json())
+
+@app.put("/api/recipes/{recipe_id}/cooked-weight")
+async def cooked_weight(recipe_id: int, req: CookedWeightRequest, request: Request):
+    user_id = require_auth(request)
+    return _tool404(recipes.set_cooked_weight, user_id, recipe_id, req.grams)
+
+@app.post("/api/recipes/{recipe_id}/log")
+async def log_recipe(recipe_id: int, req: RecipeLogRequest, request: Request):
+    user_id = require_auth(request)
+    d = req.date or get_client_date(request)
+    return _tool404(recipes.log_recipe_portion, user_id, recipe_id, req.grams, req.servings, d)
+
+@app.delete("/api/recipes/{recipe_id}")
+async def remove_recipe(recipe_id: int, request: Request):
+    user_id = require_auth(request)
+    return _tool404(recipes.delete_recipe, user_id, recipe_id)
+
 
 class ClientErrorReport(BaseModel):
     where: str = Field(max_length=100)

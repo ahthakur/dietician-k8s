@@ -420,3 +420,42 @@ Return ONLY valid JSON:
     raw = await _call_claude(prompt, max_tokens=2000)
     cleaned = raw.replace("```json", "").replace("```", "").strip()
     return json.loads(cleaned)
+
+
+# ── Recipe import ───────────────────────────────
+
+RECIPE_SCHEMA_PROMPT = """Turn this recipe into JSON for a calorie-tracking recipe library. Respond with ONLY
+this JSON (no markdown fences, no extra text):
+{"title": "...", "source": "creator or site name, plus the link if given", "servings": 4,
+ "ingredients": [{"name": "rolled oats", "amount": "45 g", "grams": 45, "aisle": "grains",
+                  "calories": 170, "protein": 6, "fiber": 4.5}],
+ "steps": ["..."], "tags": ["breakfast", "high-protein"], "notes": "storage, oven temp, swaps"}
+
+Rules:
+- grams: weight of the ingredient as used (convert cups, spoons, pieces and ml to grams).
+- calories/protein/fiber: for that ingredient amount, from standard nutrition data (USDA-style). Be accurate;
+  these numbers set people's portions. If the recipe states nutrition, make the totals agree with it.
+- aisle: one of produce, protein, dairy, grains, bakery, pantry, spices, frozen, other.
+- tags: only from breakfast, lunch, dinner, snack, bake, batch, sheet-pan, high-protein, high-fiber, light,
+  vegetarian, chicken, fish, goat, egg, dessert.
+- servings: as stated; otherwise your best estimate.
+- If there is no recipe in the input, respond {"error": "short reason"}."""
+
+
+def _parse_recipe_json(raw):
+    cleaned = raw.replace("```json", "").replace("```", "").strip()
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start < 0 or end < 0:
+        raise ValueError("no JSON in reply")
+    return json.loads(cleaned[start:end + 1])
+
+
+async def extract_recipe(text: str = "", image_b64: str = "", media_type: str = "") -> dict:
+    """A recipe draft (not saved) from pasted text, page text or a photo/screenshot."""
+    if image_b64:
+        raw = await _call_claude_vision(image_b64, media_type, RECIPE_SCHEMA_PROMPT
+                                        + "\n\nThe recipe is in the image (a screenshot, card or cookbook page).",
+                                        max_tokens=4000)
+    else:
+        raw = await _call_claude(text[:24000], system=RECIPE_SCHEMA_PROMPT, max_tokens=4000)
+    return _parse_recipe_json(raw)

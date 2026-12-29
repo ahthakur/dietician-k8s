@@ -23,6 +23,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
 import mcp_auth
+import recipes
 import tools
 from config import BASE_URL
 
@@ -98,6 +99,26 @@ class FridgeItem(BaseModel):
     name: str = Field(description="Item name, e.g. 'paneer'.")
     quantity: str = Field("", description="Free text, e.g. '200g', '1 bunch'.")
     category: str = Field("other", description="e.g. dairy, produce, protein, grains, condiments, other.")
+
+
+class RecipeIngredient(BaseModel):
+    name: str = Field(description="Ingredient, e.g. 'rolled oats'.")
+    amount: str = Field("", description="As written in the recipe, e.g. '1/2 cup'.")
+    grams: float = Field(ge=0, le=10000, description="Weight used, in grams (convert cups/spoons/pieces).")
+    aisle: str = Field("other", description="produce, protein, dairy, grains, bakery, pantry, spices, frozen or other.")
+    calories: float = Field(ge=0, le=10000, description="kcal for this amount (standard nutrition data).")
+    protein: float = Field(0, ge=0, le=500, description="Grams of protein for this amount.")
+    fiber: float = Field(0, ge=0, le=200, description="Grams of fiber for this amount.")
+
+
+class RecipeInput(BaseModel):
+    title: str
+    source: str = Field("", description="Creator or site, plus link if known.")
+    servings: float = Field(4, ge=1, le=50)
+    ingredients: list[RecipeIngredient]
+    steps: list[str] = []
+    tags: list[str] = Field([], description="From: " + ", ".join(recipes.TAGS))
+    notes: str = ""
 
 
 # Reading data
@@ -193,6 +214,50 @@ def set_day_type(type: Literal["normal", "rest", "vacation"], date: DateArg = No
     or back to normal. Use when the user says "rest day today", "I'm on vacation", or
     undoes one of those."""
     return _call(tools.set_day_type, date, type)
+
+
+# Recipes
+
+@mcp.tool(annotations=READ)
+def list_recipes(query: str | None = None, tag: str | None = None) -> dict:
+    """List the household's saved recipes (shared with household members), with
+    per-serving macros. Filter by text (title or ingredient) or a tag such as
+    breakfast, dinner, bake, high-protein, light. Call before suggesting meals: prefer
+    recipes they already like."""
+    return _call(recipes.list_recipes, query, tag)
+
+
+@mcp.tool(annotations=READ)
+def get_recipe(recipe_id: int, meal: Literal["breakfast", "lunch", "dinner", "snack"] | None = None) -> dict:
+    """Get a recipe with ingredients, steps, and each household member's portion for a
+    meal (calories, servings, and grams if the finished dish was weighed), sized from
+    their own calorie budget."""
+    return _call(recipes.get_recipe, recipe_id, meal)
+
+
+@mcp.tool(annotations=WRITE)
+def save_recipe(recipe: RecipeInput) -> dict:
+    """Save a recipe to the household library, e.g. from a screenshot, caption or video
+    description the user shares. Give every ingredient its grams and its own calories,
+    protein and fiber; the server totals them. Confirm the title and servings with the
+    user if unclear."""
+    return _call(recipes.save_recipe, recipe.model_dump())
+
+
+@mcp.tool(annotations=WRITE)
+def set_cooked_weight(recipe_id: int, grams: float) -> dict:
+    """Record the weight of the whole finished dish (after baking/cooking, without the
+    pan). Portions then come in grams for the kitchen scale."""
+    return _call(recipes.set_cooked_weight, recipe_id, grams)
+
+
+@mcp.tool(annotations=WRITE)
+def log_recipe_portion(recipe_id: int, grams: float | None = None, servings: float | None = None,
+                       date: DateArg = None) -> dict:
+    """Log a portion of a saved recipe: by grams (needs the cooked weight) or by
+    servings. Prefer this over log_food when they ate a saved recipe: the macros come
+    from its ingredients."""
+    return _call(recipes.log_recipe_portion, recipe_id, grams, servings, date)
 
 
 # Planning the week

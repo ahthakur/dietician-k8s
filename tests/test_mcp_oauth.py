@@ -196,9 +196,9 @@ def test_rejects_unknown_token_and_wrong_host(client):
 def test_lists_tools_with_annotations(client):
     t = sign_in(client)
     tools = {x["name"]: x for x in mcp(client, t["access_token"], "tools/list").json()["result"]["tools"]}
-    assert len(tools) == 14
+    assert len(tools) == 19
     read_only = {n for n, x in tools.items() if x.get("annotations", {}).get("readOnlyHint")}
-    assert read_only == {"get_today", "get_progress", "get_fridge", "search_food_history"}
+    assert read_only == {"get_today", "get_progress", "get_fridge", "search_food_history", "list_recipes", "get_recipe"}
     destructive = {n for n, x in tools.items() if x.get("annotations", {}).get("destructiveHint")}
     assert destructive == {"delete_food", "remove_fridge_items"}
     assert "user_id" not in str(tools["log_food"]["inputSchema"])
