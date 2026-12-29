@@ -83,4 +83,6 @@ def require_auth(request: Request) -> str:
     user_id = request.session.get("user_id")
     if not user_id:
         raise HTTPException(status_code=401, detail="Not authenticated")
+    import usage
+    usage.current_user.set(user_id)   # attributes this request's Claude calls to the user
     return user_id

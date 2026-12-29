@@ -1641,7 +1641,19 @@ document.getElementById("modalContainer").innerHTML=`<div class="modal-bg" oncli
 <button class="menu-btn" onclick="showUsualEvents()">🍷 Usual week (drinks, dinners out)</button>
 <button class="menu-btn" onclick="showPlanPrefs()">🗓️ Meal plan preferences</button>
 <button class="menu-btn" onclick="showProfileMenu()">👤 Profile and targets</button>
+<button class="menu-btn" onclick="showUsage(30)">💲 AI cost</button>
 <button class="btn btn-g btn-full" style="margin-top:8px" onclick="closeModal()">Close</button></div></div>`}
+const PURPOSE_LABEL={chat:"Chat and food logging",food_photo:"Snap-a-plate",fridge_photo:"Fridge photo",receipt_photo:"Receipt scan",recipe_import:"Recipe import",week_plan:"Plan my week",meal_ideas:"Meal ideas",custom_recipe:"Custom recipe",grocery:"Grocery list",other:"Other"};
+const usd=n=>n<0.01&&n>0?'<$0.01':'$'+(n||0).toFixed(2);
+async function showUsage(days){let u;try{u=await apiJ(`/api/usage?days=${days}`)}catch(e){toast(errText(e),BAD);return}
+document.getElementById("modalContainer").innerHTML=`<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal">
+<h3>AI cost</h3><div class="chip-row" style="margin-bottom:10px">${[7,30,90].map(d=>`<button class="chip ${d===days?'on':''}" onclick="showUsage(${d})">${d} days</button>`).join('')}</div>
+<div class="card" style="padding:12px;margin-bottom:10px"><div style="font-size:26px;font-weight:700">${usd(u.total_cost)}</div>
+<div class="row-sub">${fmtN(u.calls)} Claude calls by you in the last ${days} days. Caching saved about ${usd(u.saved_by_cache)}.</div></div>
+${u.features.length?u.features.map(f=>`<div style="display:flex;justify-content:space-between;padding:8px 2px;border-bottom:1px solid rgba(255,255,255,.08)">
+<div><div>${esc(PURPOSE_LABEL[f.purpose]||f.purpose)}</div><div class="row-sub">${fmtN(f.calls)} calls, ${usd(f.cost/f.calls)} each</div></div><div>${usd(f.cost)}</div></div>`).join(''):'<div class="row-sub">No calls recorded yet. Costs are recorded from now on.</div>'}
+<div class="row-sub" style="margin-top:10px">Estimates from token counts at list prices. Your real bill is in the Claude Console.</div>
+<button class="btn btn-g btn-full" style="margin-top:12px" onclick="closeModal()">Close</button></div></div>`}
 const WHEN_OPTS=[["morning","Morning"],["after_workout","After workout"],["afternoon","Afternoon"],["evening","Evening"]];
 const ROUTINE_PRESETS=[{name:"Chai",calories:90,protein:3,fiber:0,when:"morning",days:[0,1,2,3,4,5,6]},{name:"Whey isolate (20 g)",calories:75,protein:18,fiber:0,when:"after_workout",days:[0,1,2,3,4,5]},{name:"Black coffee",calories:5,protein:0,fiber:0,when:"morning",days:[0,1,2,3,4,5,6]}];
 async function showRoutine(){try{S.routine=(await apiJ("/api/routine")).routine}catch(e){S.routine=[]}renderRoutineModal()}

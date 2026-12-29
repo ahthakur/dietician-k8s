@@ -12,6 +12,7 @@ import logging
 import httpx
 
 import energy
+import usage
 from datetime import date, timedelta
 from config import (
     ANTHROPIC_API_KEY, WORKOUTS, SOCIAL_DAYS,
@@ -59,36 +60,76 @@ def _reply_text(data):
     return text
 
 
-async def _call_claude(prompt: str, system: str = "", max_tokens: int = 1500, history=None, timeout: float = 60,
-                       schema: dict = None) -> str:
-    """Reply text. With schema, the API holds the reply to that JSON schema (structured outputs)."""
+CACHE = {"type": "ephemeral"}     # 5-minute prompt cache: reads cost 0.1x, writes 1.25x
+
+
+def _history_blocks(history):
+    """Earlier chat turns as content blocks, the last one marked as a cache breakpoint so the next
+    message re-reads the conversation from the cache instead of paying for it again."""
+    turns = []
+    for t in _as_turns(history, ""):
+        turns.append({"role": t["role"], "content": [{"type": "text", "text": t["content"]}]})
+    if turns:
+        turns[-1]["content"][-1]["cache_control"] = CACHE
+    return turns
+
+
+def _messages(history, prompt, cache):
+    if not cache:
+        return _as_turns(history, prompt)
+    turns = _history_blocks(history)
+    block = {"type": "text", "text": prompt}
+    if turns and turns[-1]["role"] == "user":
+        turns[-1]["content"].append(block)
+    else:
+        turns.append({"role": "user", "content": [block]})
+    return turns
+
+
+def _system(system, cache):
+    """System prompt as blocks. A list of strings is several blocks, each a cache breakpoint
+    (most stable first), so a change to a later block still re-uses the earlier ones."""
+    parts = system if isinstance(system, list) else [system]
+    blocks = [{"type": "text", "text": p} for p in parts if p]
+    if cache:
+        for b in blocks[-3:]:          # the API allows 4 breakpoints; one is kept for the history
+            b["cache_control"] = CACHE
+    return blocks
+
+
+async def _post(body, purpose, timeout):
     headers = {
         "Content-Type": "application/json",
         "x-api-key": ANTHROPIC_API_KEY,
         "anthropic-version": "2023-06-01",
     }
-    messages = _as_turns(history, prompt)
-    body = {"model": MODEL, "max_tokens": max_tokens + THINKING_ROOM, "messages": messages}
-    if system:
-        body["system"] = system
-    if schema:
-        body["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(API_URL, json=body, headers=headers)
         resp.raise_for_status()
         data = resp.json()
+    usage.record(purpose, body["model"], data)
+    return data
+
+
+async def _call_claude(prompt: str, system="", max_tokens: int = 1500, history=None, timeout: float = 60,
+                       schema: dict = None, purpose: str = "other", cache: bool = False) -> str:
+    """Reply text. With schema, the API holds the reply to that JSON schema (structured outputs).
+    With cache, the system prompt and earlier turns are cached (worth it for prompts sent again
+    within 5 minutes: chat, recipe imports, plan retries)."""
+    body = {"model": MODEL, "max_tokens": max_tokens + THINKING_ROOM, "messages": _messages(history, prompt, cache)}
+    if system:
+        body["system"] = _system(system, cache)
+    if schema:
+        body["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
+    data = await _post(body, purpose, timeout)
     if schema and data.get("stop_reason") != "end_turn":
         # Cut off (max_tokens) or the schema couldn't be met: the JSON is not usable.
         raise ValueError(f"Claude stopped early (stop_reason: {data.get('stop_reason')})")
     return _reply_text(data)
 
 
-async def _call_claude_vision(image_b64: str, media_type: str, prompt: str, max_tokens: int = 2000) -> str:
-    headers = {
-        "Content-Type": "application/json",
-        "x-api-key": ANTHROPIC_API_KEY,
-        "anthropic-version": "2023-06-01",
-    }
+async def _call_claude_vision(image_b64: str, media_type: str, prompt: str, max_tokens: int = 2000,
+                              purpose: str = "photo") -> str:
     body = {
         "model": MODEL, "max_tokens": max_tokens + THINKING_ROOM,
         "messages": [{"role": "user", "content": [
@@ -96,10 +137,8 @@ async def _call_claude_vision(image_b64: str, media_type: str, prompt: str, max_
             {"type": "text", "text": prompt},
         ]}],
     }
-    async with httpx.AsyncClient(timeout=60) as client:
-        resp = await client.post(API_URL, json=body, headers=headers)
-        resp.raise_for_status()
-        return _reply_text(resp.json())
+    data = await _post(body, purpose, 60)
+    return _reply_text(data)
 
 
 def _plan_context(user_id, plan_date):
@@ -216,8 +255,7 @@ async def process_chat_message(user_id: str, message: str, plan_date: Optional[d
 
     plan_text, library_text = _plan_context(user_id, plan_date)
 
-    system_prompt = f"""You are a personal dietician assistant for {user['name']}.
-
+    context = f"""CURRENT CONTEXT (from the app, not written by the user)
 TODAY'S CALORIE BUDGET: {budget} cal (from the weekly 3,500 cal deficit goal, includes activity), {user['protein_target']}g protein, {user['fiber_target']}g fiber
 CONSUMED SO FAR TODAY: {totals['calories']} cal, {totals['protein']}g protein, {totals['fiber']}g fiber
 REMAINING: ~{remaining_cal} cal, ~{remaining_prot}g protein, ~{remaining_fiber}g fiber
@@ -226,8 +264,12 @@ REMAINING: ~{remaining_cal} cal, ~{remaining_prot}g protein, ~{remaining_fiber}g
 GOAL: lose 1 lb a week (3,500 cal weekly deficit) without giving up normal life. Over budget one day is fine: the
 other days of the week make up for it. Today's date: {plan_date.isoformat()} ({plan_date.strftime('%A')}).
 {plan_text}
-{library_text}
-FRIDGE INVENTORY: {fridge_desc}
+FRIDGE INVENTORY: {fridge_desc}"""
+
+    # The instructions and recipe library change rarely, so they are cached; the numbers above
+    # change with every message and go with it, after the cached part.
+    instructions = f"""You are a personal dietician assistant for {user['name']}. Each user message comes with
+CURRENT CONTEXT from the app (today's budget, what's been eaten, TODAY'S PLAN, the fridge): use the latest one.
 
 You handle these types of messages:
 
@@ -279,7 +321,8 @@ RULES:
 - Always respond with valid JSON only, no markdown fences, no extra text."""
 
     history = get_recent_chat(user_id, str(plan_date))
-    raw = await _call_claude(message, system=system_prompt, history=history, max_tokens=2500)
+    raw = await _call_claude(f"{context}\n\nUSER MESSAGE: {message}", system=[instructions, library_text],
+                             history=history, max_tokens=2500, purpose="chat", cache=True)
     return parse_chat_reply(raw)
 
 
@@ -365,7 +408,7 @@ RULES:
 - "fridge_ingredients" lists which ingredients come from the fridge inventory above (use the fridge item names)
 - Macros are per serving (per person)"""
 
-    raw = await _call_claude(prompt, max_tokens=3000)
+    raw = await _call_claude(prompt, max_tokens=3000, purpose="meal_ideas")
     cleaned = raw.replace("```json", "").replace("```", "").strip()
     try:
         return json.loads(cleaned)
@@ -409,7 +452,7 @@ RULES:
 - Macros are per serving
 - If the request is for a drink (tea, chai, coffee, smoothie, etc.), still provide full steps and reasonable macros"""
 
-    raw = await _call_claude(prompt, max_tokens=2000)
+    raw = await _call_claude(prompt, max_tokens=2000, purpose="custom_recipe")
     cleaned = raw.replace("```json", "").replace("```", "").strip()
     try:
         return json.loads(cleaned)
@@ -437,7 +480,7 @@ Return ONLY valid JSON, no markdown fences:
 }
 
 IMPORTANT: In the "items" array, always include the estimated quantity/portion for each item (e.g. "Rice (1.5 cups)", "Chicken curry (200g)", "Naan (2 pieces)"). This helps the user verify your assumptions."""
-    raw = await _call_claude_vision(image_b64, media_type, prompt)
+    raw = await _call_claude_vision(image_b64, media_type, prompt, purpose="food_photo")
     cleaned = raw.replace("```json", "").replace("```", "").strip()
     return json.loads(cleaned)
 
@@ -455,7 +498,7 @@ Return ONLY valid JSON, no markdown fences:
   {"name": "milk", "quantity": "half gallon", "category": "dairy"},
   {"name": "spinach", "quantity": "1 bag", "category": "produce"}
 ]"""
-    raw = await _call_claude_vision(image_b64, media_type, prompt)
+    raw = await _call_claude_vision(image_b64, media_type, prompt, purpose="fridge_photo")
     cleaned = raw.replace("```json", "").replace("```", "").strip()
     items = json.loads(cleaned)
     result = []
@@ -485,7 +528,7 @@ Return ONLY valid JSON, no markdown fences:
   "total": "45.67",
   "date": "2026-04-22"
 }"""
-    raw = await _call_claude_vision(image_b64, media_type, prompt, max_tokens=4000)
+    raw = await _call_claude_vision(image_b64, media_type, prompt, max_tokens=4000, purpose="receipt_photo")
     cleaned = raw.replace("```json", "").replace("```", "").strip()
     return json.loads(cleaned)
 
@@ -517,7 +560,7 @@ Return ONLY valid JSON:
   "notes": "Shopping tips"
 }}"""
 
-    raw = await _call_claude(prompt, max_tokens=2000)
+    raw = await _call_claude(prompt, max_tokens=2000, purpose="grocery")
     cleaned = raw.replace("```json", "").replace("```", "").strip()
     return json.loads(cleaned)
 
@@ -576,9 +619,10 @@ async def extract_recipes(text: str = "", image_b64: str = "", media_type: str =
     if image_b64:
         raw = await _call_claude_vision(image_b64, media_type, RECIPE_SCHEMA_PROMPT
                                         + "\n\nThe recipe is in the image (a screenshot, card or cookbook page).",
-                                        max_tokens=4000)
+                                        max_tokens=4000, purpose="recipe_import")
     else:
-        raw = await _call_claude(text[:30000], system=RECIPE_SCHEMA_PROMPT, max_tokens=12000, timeout=240)
+        raw = await _call_claude(text[:30000], system=RECIPE_SCHEMA_PROMPT, max_tokens=12000, timeout=240,
+                                 purpose="recipe_import", cache=True)
     data = _parse_recipe_json(raw)
     return {"recipes": _drafts(data), "error": data.get("error")}
 
@@ -666,7 +710,8 @@ async def generate_week_plan(context: str, library_size: int) -> dict:
     last = None
     for attempt in range(2):        # one retry: a cut-off or failed reply is rare and usually works the second time
         try:
-            raw = await _call_claude(context, system=prompt, max_tokens=budget, timeout=240, schema=WEEK_PLAN_SCHEMA)
+            raw = await _call_claude(context, system=prompt, max_tokens=budget, timeout=240,
+                                     schema=WEEK_PLAN_SCHEMA, purpose="week_plan", cache=True)
             return _parse_recipe_json(raw)
         except (ValueError, json.JSONDecodeError) as e:
             last = e

@@ -128,6 +128,22 @@ def init_db():
             UNIQUE(user_id, log_date)
         );
 
+        -- One row per Claude API call: tokens and estimated cost (usage.py).
+        CREATE TABLE IF NOT EXISTS api_usage (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT DEFAULT (datetime('now')),
+            user_id TEXT NOT NULL DEFAULT '',
+            purpose TEXT NOT NULL,
+            model TEXT NOT NULL,
+            input_tokens INTEGER DEFAULT 0,
+            output_tokens INTEGER DEFAULT 0,
+            cache_write_tokens INTEGER DEFAULT 0,
+            cache_read_tokens INTEGER DEFAULT 0,
+            cost REAL DEFAULT 0,
+            stop_reason TEXT DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_api_usage_user ON api_usage(user_id, created_at);
+
         -- Day totals from Apple Health (Active Energy covers workouts and walks). A sync can
         -- run several times a day; each one sends the day's running totals.
         CREATE TABLE IF NOT EXISTS daily_activity (
@@ -1083,3 +1099,24 @@ def delete_weight(user_id, log_date):
     conn.execute("DELETE FROM weight_log WHERE user_id = ? AND log_date = ?", (user_id, log_date))
     conn.commit()
     conn.close()
+
+
+# ── Claude API usage ──
+
+def add_api_usage(row):
+    conn = get_conn()
+    conn.execute(
+        "INSERT INTO api_usage (user_id, purpose, model, input_tokens, output_tokens, cache_write_tokens, "
+        "cache_read_tokens, cost, stop_reason) VALUES (:user_id, :purpose, :model, :input_tokens, :output_tokens, "
+        ":cache_write_tokens, :cache_read_tokens, :cost, :stop_reason)", row)
+    conn.commit()
+    conn.close()
+
+def get_api_usage(user_id, days=30):
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM api_usage WHERE user_id = ? AND created_at >= datetime('now', ?) ORDER BY id",
+        (user_id, f"-{int(days)} days"),
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]

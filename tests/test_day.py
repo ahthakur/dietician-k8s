@@ -168,8 +168,8 @@ def claude(monkeypatch):
     import server
     monkeypatch.setattr(server, "ANTHROPIC_API_KEY", "test")
     calls, replies = [], []
-    async def fake(prompt, system="", max_tokens=1500, history=None, timeout=60):
-        calls.append(system)
+    async def fake(prompt, system="", max_tokens=1500, history=None, timeout=60, **kw):
+        calls.append(("\n".join(system) if isinstance(system, list) else system) + "\n" + prompt)
         return replies.pop(0)
     monkeypatch.setattr(meal_engine, "_call_claude", fake)
     return calls, replies
@@ -238,6 +238,6 @@ def test_no_cook_detection_and_prompt_marker(client, claude, day):
     login(client, "alice")
     replies.append(json.dumps({"type": "chat", "message": "ok"}))
     client.post("/api/chat", json={"message": "snack I don't have to cook?", "date": today})
-    lib = calls[-1].split("RECIPE LIBRARY")[1]
+    lib = calls[-1].split("RECIPE LIBRARY (")[1]
     assert f"{dip}: Avocado dip" in lib and "NO-COOK" in lib.split(f"{dip}: Avocado dip")[1].split("\n")[0]
     assert "NO-COOK" not in lib.split(f"{hot}: Hot porridge")[1].split("\n")[0]

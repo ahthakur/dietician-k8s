@@ -17,8 +17,12 @@ def claude(monkeypatch):
     monkeypatch.setattr(server, "ANTHROPIC_API_KEY", "test")
     calls, replies = [], []
 
-    async def fake(prompt, system="", max_tokens=1500, history=None):
-        calls.append({"prompt": prompt, "system": system, "turns": meal_engine._as_turns(history, prompt)})
+    async def fake(prompt, system="", max_tokens=1500, history=None, **kw):
+        # "system" here is everything Claude sees besides the history: the cached system blocks
+        # plus the context sent with the message.
+        sys_text = "\n".join(system) if isinstance(system, list) else system
+        calls.append({"prompt": prompt, "system": sys_text + "\n" + prompt,
+                      "turns": meal_engine._as_turns(history, prompt)})
         return replies.pop(0)
     monkeypatch.setattr(meal_engine, "_call_claude", fake)
     return calls, replies

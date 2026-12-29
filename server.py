@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 import tools
 import recipes
 import planner
+import usage
 import meal_engine
 import mcp_auth
 import mcp_server
@@ -821,6 +822,11 @@ async def generate_plan(req: PlanGenerateRequest, request: Request):
     if not ANTHROPIC_API_KEY:
         raise HTTPException(status_code=500, detail="ANTHROPIC_API_KEY not configured")
     return planner.start_generate(user_id, req.week_start, req.notes)
+
+@app.get("/api/usage")
+async def api_usage(request: Request, days: int = 30):
+    user_id = require_auth(request)
+    return usage.summary(user_id, max(1, min(days, 365)))
 
 @app.get("/api/plan/generate/{job_id}")
 async def generate_plan_job(job_id: str, request: Request):
