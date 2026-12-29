@@ -272,7 +272,13 @@ def search_food_history(user_id, query):
 
 # ── Logging food ─────────────────────────────────
 
-def log_food(user_id, items, date=None, source="text"):
+MEAL_SLOTS = ("breakfast", "lunch", "snack", "dinner")
+
+
+def log_food(user_id, items, date=None, source="text", meal=None):
+    """meal: the food was had as that meal, so the day plan marks the meal done (planned or not)."""
+    if meal is not None and meal not in MEAL_SLOTS:
+        raise ToolError("meal must be breakfast, lunch, snack or dinner.")
     if not items:
         raise ToolError("items must contain at least one food.")
     if source not in ("text", "photo"):
@@ -292,7 +298,8 @@ def log_food(user_id, items, date=None, source="text"):
         ))
     # Validate everything before writing so a bad item doesn't leave a half-logged plate.
     for desc, cal, prot, fib in clean:
-        db.add_food_log_entry(day, user_id, desc, cal, prot, fib, source=f"mcp_{source}")
+        db.add_food_log_entry(day, user_id, desc, cal, prot, fib, source=f"mcp_{source}",
+                              meal_ref=f"slot:{meal}" if meal else "")
         db.save_quick_log(desc, cal, prot, fib)
     return {"logged": len(clean), "day": _day_summary(user_id, day)}
 

@@ -166,13 +166,16 @@ def search_food_history(query: str) -> dict:
 # Logging food
 
 @mcp.tool(annotations=WRITE)
-def log_food(items: list[FoodItem], date: DateArg = None, source: Literal["text", "photo"] = "text") -> dict:
+def log_food(items: list[FoodItem], date: DateArg = None, source: Literal["text", "photo"] = "text",
+             meal: Literal["breakfast", "lunch", "snack", "dinner"] | None = None) -> dict:
     """Log food or drink the user actually had. Use whenever they mention eating or
     drinking something, even casually ("had a coffee"). Do NOT use for foods they are only
     considering. One call per meal: pass every item on the plate. For photos, show your
-    estimate and get confirmation first, then log with source="photo". Returns the
+    estimate and get confirmation first, then log with source="photo". Pass meal when the
+    user says it was (or replaced) a meal ("chai for breakfast", "a wrap instead of lunch"):
+    the app's day plan then marks that meal done and re-sizes the rest. Returns the
     updated day with remaining macros."""
-    return _call(tools.log_food, [i.model_dump() for i in items], date, source)
+    return _call(tools.log_food, [i.model_dump() for i in items], date, source, meal)
 
 
 @mcp.tool(annotations=WRITE)

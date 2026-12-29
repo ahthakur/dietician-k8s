@@ -248,13 +248,14 @@ async def chat(req: ChatRequest, request: Request):
         save_chat_message(user_id, "user", req.message, log_date)
         kind = result.get("type")
 
+        for_meal = result.get("for_meal") if result.get("for_meal") in planner.MEALS else None
         if kind == "log" and (result.get("routine") or result.get("meal")):
             # A routine item or a planned meal: log it from the plan, then say how the day changed.
             before = await asyncio.to_thread(planner.get_day, user_id, log_date)
             try:
                 if result.get("routine"):
-                    after = planner.log_routine(user_id, result["routine"], log_date)
-                    what = result["routine"]
+                    after = planner.log_routine(user_id, result["routine"], log_date, for_meal)
+                    what = result["routine"] + (f" as your {for_meal}" if for_meal else "")
                 else:
                     planner.log_planned_meal(user_id, log_date, result["meal"])
                     after = planner.get_day(user_id, log_date)
@@ -293,10 +294,12 @@ async def chat(req: ChatRequest, request: Request):
             prot = result.get("protein", 0)
             fib = result.get("fiber", 0)
             desc = result.get("description", req.message)
-            add_food_log_entry(log_date, user_id, desc, cal, prot, fib, source="chat")
+            add_food_log_entry(log_date, user_id, desc, cal, prot, fib, source="chat",
+                               meal_ref=f"slot:{for_meal}" if for_meal else "")
             save_quick_log(desc, cal, prot, fib)
             after = planner.get_day(user_id, log_date)
-            msg = f"Logged: {desc} ({cal} cal, {prot}g protein, {fib}g fiber)." + _day_change(before, after)
+            msg = (f"Logged: {desc} ({cal} cal, {prot}g protein, {fib}g fiber)"
+                   + (f" as your {for_meal}." if for_meal else ".") + _day_change(before, after))
             save_chat_message(user_id, "assistant", msg, log_date)
             return {
                 "type": "log",
@@ -747,6 +750,10 @@ class RoutineActionRequest(BaseModel):
     date: Optional[str] = None
     action: Literal["log", "skip", "unskip"] = "log"
 
+class UnlogMealRequest(BaseModel):
+    meal: str = Field(..., max_length=20)
+    date: Optional[str] = None
+
 class ImportSaveRequest(BaseModel):
     url: Optional[str] = Field(None, max_length=2000)
     text: Optional[str] = Field(None, max_length=30000)
@@ -769,6 +776,11 @@ async def day_routine(req: RoutineActionRequest, request: Request):
     if req.action == "log":
         return _tool(planner.log_routine, user_id, req.name, day)
     return _tool(planner.skip_routine, user_id, req.name, day, req.action == "skip")
+
+@app.post("/api/day/unlog")
+async def day_unlog(req: UnlogMealRequest, request: Request):
+    user_id = require_auth(request)
+    return _tool(planner.unlog_meal, user_id, req.date or get_client_date(request), req.meal)
 
 @app.get("/api/routine")
 async def get_routine(request: Request):

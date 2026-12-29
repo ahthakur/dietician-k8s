@@ -132,3 +132,13 @@ def test_website_routes_use_shared_logic(client):
     analysis = client.get("/api/analysis?days=7", headers={"X-Timezone": "America/Chicago"}).json()
     assert analysis["history"][-1]["deficit"] == 120 - 2300
     assert {"is_vacation", "drinks", "adjusted_target", "workout_calories"} <= set(analysis["history"][-1])
+
+
+def test_log_food_as_a_meal_marks_the_day_plan():
+    import planner
+    tools.log_food("alice", [{"description": "chai", "calories": 90, "protein": 3}], meal="breakfast")
+    d = planner.get_day("alice")
+    b = next(x for x in d["items"] if x.get("meal") == "breakfast")
+    assert b["logged"] and b["had_instead"][0]["description"] == "chai"
+    with pytest.raises(tools.ToolError):
+        tools.log_food("alice", [{"description": "x", "calories": 1, "protein": 0}], meal="brunch")

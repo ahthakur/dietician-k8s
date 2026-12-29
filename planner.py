@@ -89,14 +89,50 @@ def _routine_item(user_id, name):
     raise ToolError(f"{name!r} isn't in your routine.")
 
 
-def log_routine(user_id, name, day=None):
-    """Log a routine item (it's then ticked on the day plan)."""
+def _slot_ref(meal):
+    return f"slot:{meal}"
+
+
+def log_routine(user_id, name, day=None, for_meal=None):
+    """Log a routine item (it's then ticked on the day plan). for_meal: it was had as that meal
+    (e.g. chai for breakfast), so that meal is done too and the rest of the day re-balances."""
     it = _routine_item(user_id, name)
     day = day or get_user_today(user_id)
-    if _routine_ref(it) in db.get_meal_refs(user_id, day):
-        return get_day(user_id, day)
+    if for_meal is not None and for_meal not in MEALS:
+        raise ToolError("Unknown meal.")
+    ref = _routine_ref(it)
+    for e in db.get_food_log(day, user_id):
+        refs = [x for x in (e.get("meal_ref") or "").split("|") if x]
+        if ref in refs:              # already logged: just link it to the meal
+            if for_meal and _slot_ref(for_meal) not in refs:
+                db.set_meal_ref(user_id, e["id"], "|".join(refs + [_slot_ref(for_meal)]))
+            return get_day(user_id, day)
+    if for_meal:
+        ref += "|" + _slot_ref(for_meal)
     db.add_food_log_entry(day, user_id, it["name"], it["calories"], it["protein"], it["fiber"], source="routine",
-                          meal_ref=_routine_ref(it))
+                          meal_ref=ref)
+    return get_day(user_id, day)
+
+
+def unlog_meal(user_id, day, meal):
+    """Undo a meal on the day plan. A planned portion logged from the plan is deleted; food that was
+    logged as this meal (chai for breakfast) stays in the food log, just no longer counted as the meal."""
+    if meal not in MEALS:
+        raise ToolError("Unknown meal.")
+    changed = False
+    for e in db.get_food_log(day, user_id):
+        refs = [x for x in (e.get("meal_ref") or "").split("|") if x]
+        mine = [x for x in refs if x == _slot_ref(meal) or (x.startswith("recipe:") and x.endswith(":" + meal))]
+        if not mine:
+            continue
+        rest = [x for x in refs if x not in mine]
+        if any(x.startswith("recipe:") for x in mine) and not rest:
+            db.delete_food_log_entry(user_id, e["id"])
+        else:
+            db.set_meal_ref(user_id, e["id"], "|".join(rest))
+        changed = True
+    if not changed:
+        raise ToolError(f"Nothing is logged for {meal}.")
     return get_day(user_id, day)
 
 
@@ -479,7 +515,14 @@ def get_day(user_id, day=None):
     routine_to_come = sum(r["calories"] for r in routine if not r["skipped"] and not r["logged"])
 
     def meal_logged(m):
-        return any(x.startswith("recipe:") and x.endswith(":" + m) for x in refs)
+        return _slot_ref(m) in refs or any(x.startswith("recipe:") and x.endswith(":" + m) for x in refs)
+
+    # What was had in place of a meal ("chai for breakfast"), shown on that meal's section.
+    instead = {}
+    for e in db.get_food_log(day, user_id):
+        for x in (e.get("meal_ref") or "").split("|"):
+            if x.startswith("slot:"):
+                instead.setdefault(x[5:], []).append({"description": e["description"], "calories": e["calories"]})
 
     meals = [m for m in MEALS if m in slots]
     share = {m: recipes.MEAL_SHARE[m] for m in meals}
@@ -500,7 +543,8 @@ def get_day(user_id, day=None):
         sl = slots.get(m)
         r = lib.get(sl["recipe_id"]) if sl else None
         row = {"kind": "meal", "key": m, "meal": m, "label": m.title(), "logged": meal_logged(m),
-               "target": round(target[m]), "recipe": None, "portion": None, "others": []}
+               "target": round(target[m]), "recipe": None, "portion": None, "others": [],
+               "had_instead": instead.get(m, [])}
         if r:
             row["recipe"] = {**recipes.summary(r), "batch": r["id"] in batch}
             row["portion"] = recipes.portion_for(r, target[m])

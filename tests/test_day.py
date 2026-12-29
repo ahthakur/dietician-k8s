@@ -241,3 +241,46 @@ def test_no_cook_detection_and_prompt_marker(client, claude, day):
     lib = calls[-1].split("RECIPE LIBRARY (")[1]
     assert f"{dip}: Avocado dip" in lib and "NO-COOK" in lib.split(f"{dip}: Avocado dip")[1].split("\n")[0]
     assert "NO-COOK" not in lib.split(f"{hot}: Hot porridge")[1].split("\n")[0]
+
+
+def test_chai_for_lunch_replaces_the_meal_and_undo_keeps_the_food(client, claude, day):
+    calls, replies = claude
+    today, salad, bake, oats = day
+    login(client, "alice")
+    planner.set_routine("alice", [{**CHAI, "days": list(range(7))}])
+    dinner_before = meal(planner.get_day("alice", today), "dinner")["portion"]["calories"]
+    replies.append(json.dumps({"type": "log", "routine": CHAI["name"], "for_meal": "lunch"}))
+    r = client.post("/api/chat", json={"message": "had chai for lunch", "date": today}).json()
+    assert r["message"].startswith(f"Logged {CHAI['name']} as your lunch.")
+    lunch = meal(r["day"], "lunch")
+    assert lunch["logged"] and lunch["had_instead"][0]["description"] == CHAI["name"]
+    assert next(x for x in r["day"]["items"] if x["kind"] == "routine")["logged"]
+    assert meal(r["day"], "dinner")["portion"]["calories"] > dinner_before      # lunch was light: more for dinner
+    # undo: lunch is open again, the chai stays logged
+    d = client.post("/api/day/unlog", json={"date": today, "meal": "lunch"}).json()
+    assert not meal(d, "lunch")["logged"] and meal(d, "lunch")["had_instead"] == []
+    assert next(x for x in d["items"] if x["kind"] == "routine")["logged"]
+    assert len(db.get_food_log(today, "alice")) == 1
+    assert client.post("/api/day/unlog", json={"date": today, "meal": "lunch"}).status_code == 400
+
+
+def test_food_for_a_meal_and_undo_of_a_planned_portion(client, claude, day):
+    calls, replies = claude
+    today, salad, bake, oats = day
+    login(client, "alice")
+    replies.append(json.dumps({"type": "log", "description": "wrap", "calories": 400, "protein": 20, "fiber": 4,
+                               "for_meal": "dinner"}))
+    r = client.post("/api/chat", json={"message": "had a wrap instead of dinner", "date": today}).json()
+    assert "as your dinner." in r["message"] and meal(r["day"], "dinner")["had_instead"][0]["description"] == "wrap"
+    assert "for_meal" in calls[-1]                     # the prompt explains it
+    # bob's dinner is untouched: replacing a meal is per person
+    assert not meal(planner.get_day("bob", today), "dinner")["logged"]
+    # a planned portion logged from the plan is deleted on undo
+    planner.log_planned_meal("alice", today, "lunch")
+    assert meal(planner.get_day("alice", today), "lunch")["logged"]
+    d = planner.unlog_meal("alice", today, "lunch")
+    assert not meal(d, "lunch")["logged"]
+    assert [e["description"] for e in db.get_food_log(today, "alice")] == ["wrap"]
+    # someone else's entries are never touched
+    with pytest.raises(ToolError):
+        planner.unlog_meal("bob", today, "dinner")

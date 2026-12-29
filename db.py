@@ -917,7 +917,17 @@ def get_meal_refs(user_id, log_date):
     rows = conn.execute("SELECT meal_ref FROM food_log WHERE user_id = ? AND log_date = ? AND meal_ref != ''",
                         (user_id, log_date)).fetchall()
     conn.close()
-    return {r["meal_ref"] for r in rows}
+    # One entry can carry several refs, "|"-separated (e.g. "routine:chai|slot:breakfast").
+    return {ref for r in rows for ref in r["meal_ref"].split("|") if ref}
+
+
+def set_meal_ref(user_id, entry_id, meal_ref):
+    """Change one of the user's entries' plan link. Returns True if a row changed."""
+    conn = get_conn()
+    cur = conn.execute("UPDATE food_log SET meal_ref = ? WHERE id = ? AND user_id = ?", (meal_ref, entry_id, user_id))
+    conn.commit()
+    conn.close()
+    return cur.rowcount > 0
 
 
 def update_user_body(google_id, sex=None, birth_year=None, height_cm=None):

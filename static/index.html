@@ -572,6 +572,7 @@ const open=S.open===it.key,today=getLocalDate();
 const icon=MEAL_ICON[it.kind==='routine'?it.when:it.meal]||'🍽️';
 let title,right;
 if(it.kind==='routine'){title=esc(it.name);right=it.logged?'<span style="color:#4ADE80">✓</span>':it.skipped?'<span class="row-sub">Skipped</span>':`${fmtN(it.calories)} cal`}
+else if(it.had_instead&&it.had_instead.length){title='Had '+esc(it.had_instead.map(x=>x.description).join(', '));right='<span style="color:#4ADE80">✓</span>'}
 else if(it.recipe){title=esc(it.recipe.title);right=it.logged?'<span style="color:#4ADE80">✓</span>':`${fmtN(it.portion.calories)} cal`}
 else{title='<span style="color:rgba(255,255,255,0.45)">Nothing planned</span>';right=it.logged?'<span style="color:#4ADE80">✓</span>':'<span class="row-sub">Pick ›</span>'}
 let h=`<div class="pi ${open?'open':''} ${it.logged||it.skipped?'pdone':''}"><div class="pi-head" onclick="toggleItem(${i})"><div class="pi-icon">${icon}</div><div class="row-main"><div class="pi-label">${esc(it.label)}</div><div class="row-title">${title}</div></div><div class="pi-right">${right}</div></div>`;
@@ -583,14 +584,19 @@ if(it.logged)h+=`<span style="color:#4ADE80;font-weight:600">Logged</span>`;
 else if(it.skipped)h+=`<button class="btn btn-g btn-sm" onclick="routineAction(${i},'unskip')">Undo skip</button>`;
 else h+=`<button class="btn btn-green btn-sm" onclick="routineAction(${i},'log')">Log it</button><button class="btn btn-g btn-sm" onclick="routineAction(${i},'skip')">Not today</button>`;
 return h+`</div></div></div>`}
-if(it.recipe){const p=it.portion,r=it.recipe;
+if(it.had_instead&&it.had_instead.length){
+h+=it.had_instead.map(x=>`<div>${esc(x.description)} · ${fmtN(x.calories)} cal</div>`).join('');
+h+=`<div class="row-sub">Had in place of ${esc(it.recipe?it.recipe.title:'this meal')}. The rest of the day is sized around it.</div>`;
+h+=`<div class="pi-actions"><button class="btn btn-g btn-sm" onclick="unlogMeal('${day}','${it.meal}')">Undo</button></div>`}
+else if(it.recipe){const p=it.portion,r=it.recipe;
 h+=`<div class="pi-big">Your portion: ${portionText(p)}</div><div>${p.protein} g protein · ${p.fiber} g fiber</div>`;
 h+=`<div>⏱ ${r.batch?'From the batch bake · 0 min today':(r.cook_minutes?`${r.cook_minutes} min, cooked fresh`:'Cooking time not set')}</div>`;
 it.others.forEach(o=>{h+=`<div class="row-sub">${esc(o.name)}: ${portionText(o)}</div>`});
 h+=`<div class="pi-actions">`;
-if(it.logged)h+=`<span style="color:#4ADE80;font-weight:600">Logged</span>`;else if(day<=today)h+=`<button class="btn btn-green btn-sm" onclick="logPlanned('${day}','${it.meal}')">Log my portion</button>`;
-h+=`<button class="btn btn-g btn-sm" onclick="openRecipe(${r.id})">Recipe</button>${it.logged?'':`<button class="btn btn-g btn-sm" onclick="useOption('${day}','${it.meal}',null)">Eating out</button>`}</div>`}
-else h+=`<div>About ${fmtN(it.target)} cal for this meal.</div>`;
+if(it.logged)h+=`<span style="color:#4ADE80;font-weight:600">Logged</span><button class="btn btn-g btn-sm" onclick="unlogMeal('${day}','${it.meal}')">Undo</button>`;else if(day<=today)h+=`<button class="btn btn-green btn-sm" onclick="logPlanned('${day}','${it.meal}')">Log my portion</button>`;
+h+=`<button class="btn btn-g btn-sm" onclick="openRecipe(${r.id})">Recipe</button>${it.logged?'':`<button class="btn btn-g btn-sm" onclick="useOption('${day}','${it.meal}',null)">Clear</button>`}</div>`}
+else if(it.logged)h+=`<div class="pi-actions"><span style="color:#4ADE80;font-weight:600">Logged</span><button class="btn btn-g btn-sm" onclick="unlogMeal('${day}','${it.meal}')">Undo</button></div>`;
+else h+=`<div>About ${fmtN(it.target)} cal for this meal. Or tell the chat what you had, e.g. "chai for breakfast".</div>`;
 if(!it.logged){const o=S.opts[day+':'+it.meal];
 h+=`<div class="lbl" style="margin:14px 0 2px">${it.recipe?'Or swap for':'Pick from your recipes'}</div>`;
 if(!o)h+=`<div class="row-sub">Loading…</div>`;
@@ -603,7 +609,8 @@ if(S.open&&it.kind==='meal'&&!it.logged){const day=S.day.date,k=day+':'+it.meal;
 try{S.opts[k]=await apiJ(`/api/day/options?date=${day}&meal=${it.meal}`);render()}catch(e){S.opts[k]={options:[],cook_room:null};render()}}}
 async function routineAction(i,action){const it=S.day.items[i];
 try{S.day=await apiJ("/api/day/routine",{method:"POST",body:JSON.stringify({name:it.name,date:S.day.date,action})});S.opts={};if(action==='log')toast(`Logged ${it.name}`,OK);loadToday()}catch(e){toast(errText(e),BAD)}}
-async function useOption(day,meal,rid){try{await apiJ("/api/plan/slot",{method:"PUT",body:JSON.stringify({date:day,meal,recipe_id:rid})});S.open=rid?S.open:null;toast(rid?"Swapped. Grocery list updated.":"Marked as eating out",OK);await loadDay();loadPlan()}catch(e){toast(errText(e),BAD)}}
+async function unlogMeal(day,meal){try{const d=await apiJ("/api/day/unlog",{method:"POST",body:JSON.stringify({date:day,meal})});S.opts={};toast(`${meal[0].toUpperCase()+meal.slice(1)} undone`,OK);await loadToday()}catch(e){toast(errText(e),BAD)}}
+async function useOption(day,meal,rid){try{await apiJ("/api/plan/slot",{method:"PUT",body:JSON.stringify({date:day,meal,recipe_id:rid})});S.open=rid?S.open:null;toast(rid?"Swapped. Grocery list updated.":"Cleared. Pick another recipe or tell the chat what you had.",OK);await loadDay();loadPlan()}catch(e){toast(errText(e),BAD)}}
 
 function renderTimeline(entries){
 const viewDate = S.logDate || getLocalDate();

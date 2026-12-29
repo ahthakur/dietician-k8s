@@ -279,6 +279,10 @@ For these, respond with ONLY this JSON (no other text):
 {{"type": "log", "description": "short food name, under 50 chars", "calories": 450, "protein": 35, "fiber": 5, "carbs": 40, "fat": 15}}
 If it is one of the ROUTINE items in TODAY'S PLAN (e.g. "had my shake"), respond {{"type": "log", "routine": "exact routine item name"}} instead.
 If it is a planned meal from TODAY'S PLAN eaten as planned (e.g. "had the lunch"), respond {{"type": "log", "meal": "lunch"}} instead.
+If the user says it was (or replaced) one of the meals ("chai for breakfast", "had a wrap instead of lunch",
+"skipped dinner and had toast"), add "for_meal": "breakfast" | "lunch" | "snack" | "dinner" to the food or
+routine log, e.g. {{"type": "log", "routine": "Chai", "for_meal": "breakfast"}}. That meal is then done and the
+rest of the day re-balances. Leave for_meal out when no meal is mentioned.
 
 TYPE 2 - MEAL IDEAS: The user asks for food suggestions.
 Examples: "what should I make for dinner?", "lunch ideas", "need a high protein snack"
