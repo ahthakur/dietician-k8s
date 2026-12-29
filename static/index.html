@@ -246,6 +246,29 @@ body{font-family:'DM Sans',sans-serif;background:rgb(var(--bg));color:#fff;min-h
 .chip{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:600;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);color:rgba(255,255,255,0.75);cursor:pointer;font-family:'DM Sans',sans-serif;white-space:nowrap}
 .chip.on{background:rgba(59,130,246,0.22);border-color:rgba(59,130,246,0.4);color:#BFD5FE}
 .chip-row{display:flex;gap:6px;flex-wrap:wrap}
+.rb-top{display:flex;gap:8px;align-items:center;margin-bottom:14px}
+.rb-search{flex:1;margin:0;padding:10px 16px;border-radius:999px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);color:#fff;font-size:14px;font-family:'DM Sans',sans-serif;outline:none}
+.rb-search::placeholder{color:rgba(255,255,255,0.4)}
+.rb-hero{position:relative;border-radius:18px;overflow:hidden;margin-bottom:22px;min-height:190px;display:flex;align-items:flex-end;cursor:pointer}
+.rb-hero .rb-art{position:absolute;top:0;right:0;font-size:96px;line-height:1;padding:14px 16px;opacity:.9}
+.rb-hero-body{position:relative;padding:18px;width:100%;background:linear-gradient(0deg,rgba(10,10,20,0.92) 0%,rgba(10,10,20,0.55) 65%,transparent 100%)}
+.rb-kicker{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:rgba(255,255,255,0.7)}
+.rb-hero-title{font-size:22px;font-weight:700;line-height:1.2;margin:4px 0 6px}
+.rb-shelf{margin-bottom:20px}
+.rb-shelf-head{display:flex;justify-content:space-between;align-items:baseline;margin:0 2px 8px}
+.rb-shelf-title{font-size:16px;font-weight:700}
+.rb-more{font-size:12px;color:rgba(255,255,255,0.5);cursor:pointer}
+.rb-row{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;scroll-padding-left:20px;padding:0 20px 4px;margin:0 -20px;scrollbar-width:none}
+.rb-row::-webkit-scrollbar{display:none}
+.rb-tile{flex:0 0 146px;scroll-snap-align:start;border-radius:14px;overflow:hidden;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.07);cursor:pointer}
+.rb-tile:active{transform:scale(.97)}
+.rb-tile .rb-art{height:92px;display:flex;align-items:center;justify-content:center;font-size:46px;position:relative}
+.rb-flag{position:absolute;top:6px;left:6px;font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;background:rgba(0,0,0,0.45);color:#fff}
+.rb-tile-body{padding:8px 10px 10px}
+.rb-tile-title{font-size:13px;font-weight:600;line-height:1.25;height:32px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.rb-meta{font-size:11px;color:rgba(255,255,255,0.55);margin-top:5px}
+.rb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(146px,1fr));gap:10px}
+.rb-grid .rb-tile{flex:none}
 .week-strip{padding:12px 16px;border-radius:var(--radius-sm);background:rgba(74,222,128,0.06);border:1px solid rgba(74,222,128,0.14);margin-bottom:12px;cursor:pointer}
 .ws-top{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:rgba(255,255,255,0.55);margin-bottom:8px}.ws-top b{color:#4ADE80}
 .ws-bar{height:5px;border-radius:3px;background:rgba(255,255,255,0.07);overflow:hidden}.ws-bar div{height:100%;background:linear-gradient(90deg,#4ADE80,#22C55E)}
@@ -1512,8 +1535,8 @@ ${list.map(r=>`<button class="menu-btn" onclick="swapSlot('${date}','${meal}',${
 async function swapSlot(date,meal,rid){closeModal();try{S.plan=await apiJ("/api/plan/slot",{method:"PUT",body:JSON.stringify({date,meal,recipe_id:rid})});render();toast("Plan and grocery list updated",OK)}catch(e){toast(errText(e),BAD)}}
 
 // ── Recipes tab ──────────────────────────────────────
-function renderRecipes(){
-let h=`<div class="card"><div class="row-title" style="margin-bottom:8px">Add recipes</div>
+function renderAddRecipes(){
+let h=`<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><div class="row-title">Add recipes</div>${S.recipes&&S.recipes.length?`<span class="rb-more" onclick="S.showAdd=false;render()">Close</span>`:''}</div>
 <textarea class="textarea" id="recipeImport" placeholder="Paste recipe links (one or many) or recipe text. Several recipes in one paste is fine."></textarea>
 <div style="display:flex;gap:8px;margin-top:10px">
 <button class="btn btn-p" style="flex:2" onclick="importRecipe()" ${S.importing?'disabled':''}>${S.importing?'<span class="spin">⏳</span> Importing…':'Import'}</button>
@@ -1524,19 +1547,66 @@ let h=`<div class="card"><div class="row-title" style="margin-bottom:8px">Add re
 <div class="row-sub" style="margin-top:8px">Links and text are saved straight to your library; check anything marked <span class="badge" style="margin:0">Estimated</span>. A screenshot opens a review first. A cookbook PDF imports every recipe in it.</div>`;
 if(S.importLog){const L=S.importLog,done=L.filter(x=>!['waiting','working'].includes(x.status)).length;
 h+=`<div class="lbl" style="margin-top:14px">${done<L.length?`Importing ${done+1} of ${L.length}…`:`Done: ${L.filter(x=>x.status==='saved'||x.status==='estimated').length} added`}${done===L.length?` <span style="cursor:pointer;color:rgba(255,255,255,0.4)" onclick="S.importLog=null;render()">· clear</span>`:''}</div>`;
-L.forEach(x=>{const st={waiting:'<span class="row-sub">waiting</span>',working:'<span class="spin">⏳</span>',saved:'<span style="color:#4ADE80">✓ Saved</span>',estimated:'<span class="badge" style="margin:0">Estimated</span>',exists:'<span class="row-sub">Already saved</span>',failed:'<span style="color:#F87171">✕ Failed</span>'}[x.status];
+L.forEach(x=>{const st={waiting:'<span class="row-sub">waiting</span>',working:'<span class="spin">⏳</span>',saved:'<span style="color:#4ADE80">✓ Saved</span>',estimated:'<span class="badge" style="margin:0">Estimated</span>',exists:'<span class="row-sub">Already saved</span>',failed:'<span style="color:#F87171">✕ Failed</span>'}[x.status]||'';
 h+=`<div class="imp-row ${x.id?'tap':''}" ${x.id?`onclick="openRecipe(${x.id})"`:''}><div class="row-main"><div style="color:#fff">${esc(x.title||x.label)}</div>${x.error?`<div class="row-sub" style="color:#F87171">${esc(x.error)}</div>`:''}</div>${st}</div>`})}
 if(S.pdfJob){const j=S.pdfJob,n=j.results.filter(x=>x.status==='saved'||x.status==='estimated').length;
 h+=`<div class="lbl" style="margin-top:14px">📕 ${esc(j.name||'Cookbook')}: ${j.status==='done'?'done':`reading part ${Math.min(j.done+1,j.total)} of ${j.total}…`} · ${n} recipes added</div><div class="ws-bar"><div style="width:${j.total?Math.round(j.done/j.total*100):0}%"></div></div>`}
-h+=`</div>`;
-const tags=['all','quick','breakfast','lunch','dinner','snack','bake','high-protein','estimated'];
-h+=`<div class="chip-row" style="margin:4px 0 12px">${tags.map(t=>`<button class="chip ${S.recipeTag===t?'on':''}" onclick="S.recipeTag='${t}';render()">${t==='quick'?'≤ 15 min':t}</button>`).join('')}</div>`;
+return h+`</div>`}
+
+// A picture for a recipe without a photo: an emoji for the main ingredient on a colour for the meal.
+const RB_EMOJI=[[/chia|pudding|overnight/,'🍮'],[/mousse|chocolate|brownie|cookie|cake/,'🍫'],[/bagel/,'🥯'],[/salmon|branzino|fish|cod|tuna|prawn|shrimp/,'🐟'],
+[/wrap|tortilla|burrito|taco|quesadilla/,'🌯'],[/pasta|spaghetti|penne|linguine|lasagn|mac/,'🍝'],[/gnocchi/,'🥟'],[/jacket|potato/,'🥔'],[/korma|curry|dal|rice|biryani|tikka/,'🍛'],
+[/dip|hummus|guac|avocado/,'🥑'],[/salad|slaw/,'🥗'],[/egg|omelette|frittata|shakshuka/,'🍳'],[/oat|porridge|granola|muesli/,'🥣'],[/soup|stew|chili/,'🍲'],
+[/pizza|flatbread/,'🍕'],[/burger/,'🍔'],[/goat|lamb|mutton/,'🍖'],[/chicken/,'🍗'],[/smoothie|shake/,'🥤'],[/bowl/,'🥙']];
+const RB_COLOR={breakfast:['#F59E0B','#B45309'],lunch:['#10B981','#047857'],dinner:['#8B5CF6','#5B21B6'],snack:['#EC4899','#9D174D'],dessert:['#F472B6','#9D174D']};
+function rbArt(r){const t=r.title.toLowerCase();const e=(RB_EMOJI.find(([re])=>re.test(t))||[0,'🍽️'])[1];
+const m=['dinner','lunch','breakfast','dessert','snack'].find(x=>r.tags.includes(x));const [a,b]=RB_COLOR[m]||['#64748B','#334155'];
+return {e,bg:`linear-gradient(135deg,${a} 0%,${b} 100%)`}}
+function rbTile(r){const a=rbArt(r);const flag=r.estimated?'Check':r.no_cook?'No cook':r.batch?'Batch':'';
+return `<div class="rb-tile" onclick="openRecipe(${r.id})"><div class="rb-art" style="background:${a.bg}">${a.e}${flag?`<span class="rb-flag">${flag}</span>`:''}</div>
+<div class="rb-tile-body"><div class="rb-tile-title">${esc(r.title)}</div><div class="rb-meta">${fmtN(r.per_serving.calories)} cal · ${Math.round(r.per_serving.protein)} g P${r.cook_minutes?` · ${r.cook_minutes}m`:''}</div></div></div>`}
+
+const RB_SHELVES=[
+['quick','Ready in 15 minutes',r=>r.cook_minutes&&r.cook_minutes<=15],
+['nocook','No cooking',r=>r.no_cook],
+['protein','Most protein per calorie',r=>r.per_serving.calories>0&&r.per_serving.protein/r.per_serving.calories>=0.07,(a,b)=>b.per_serving.protein/b.per_serving.calories-a.per_serving.protein/a.per_serving.calories],
+['breakfast','Breakfast',r=>r.tags.includes('breakfast')],
+['lunch','Lunch',r=>r.tags.includes('lunch')],
+['dinner','Dinner',r=>r.tags.includes('dinner')],
+['snack','Snacks and sweet',r=>r.tags.includes('snack')||r.tags.includes('dessert')],
+['bake','Batch bakes for the cook day',r=>r.batch],
+['light','Light (under 400 cal)',r=>r.per_serving.calories<400],
+['new','Recently added',r=>true,(a,b)=>b.id-a.id],
+['estimated','Needs a check',r=>r.estimated]];
+function rbShelfList(key){const sh=RB_SHELVES.find(x=>x[0]===key);if(!sh)return S.recipes;const l=S.recipes.filter(sh[2]);return sh[3]?l.sort(sh[3]):l}
+
+function renderRecipes(){
+const showAdd=S.showAdd||S.importing||(S.importLog&&S.importLog.some(x=>['waiting','working'].includes(x.status)))||S.pdfJob?.status==='running'||(S.recipes&&!S.recipes.length);
+let h=`<div class="rb-top"><input class="rb-search" id="rbSearch" placeholder="🔍  Search recipes or ingredients" value="${esc(S.recipeQ||'')}" oninput="S.recipeQ=this.value;S.recipeShelf=null;renderRecipesKeepFocus()">
+<button class="btn ${showAdd?'btn-g':'btn-p'} btn-sm" onclick="S.showAdd=${!showAdd};render()">${showAdd?'Done':'＋ Add'}</button></div>`;
+if(showAdd)h+=renderAddRecipes();
 if(!S.recipes)return h+`<div class="row-sub">Loading…</div>`;
-const list=S.recipes.filter(r=>S.recipeTag==='all'||(S.recipeTag==='quick'?(r.cook_minutes&&r.cook_minutes<=15):S.recipeTag==='estimated'?r.estimated:r.tags.includes(S.recipeTag)));
-h+=`<div class="row-sub" style="margin:0 2px 8px">${list.length} recipe${list.length===1?'':'s'}</div>`;
-if(!list.length)h+=`<div class="empty-state"><div class="empty-icon">📖</div><div class="empty-text">${S.recipes.length?'No recipes match.':'No recipes yet. Paste some links above to start your library.'}</div></div>`;
-list.forEach(r=>{h+=`<div class="row tap" onclick="openRecipe(${r.id})"><div class="row-main"><div class="row-title">${esc(r.title)}${r.estimated?'<span class="badge">Estimated</span>':''}</div><div class="row-sub">${fmtN(r.per_serving.calories)} cal · ${r.per_serving.protein} g protein per serving${r.cook_minutes?` · ⏱ ${r.cook_minutes} min`:''}${r.weighed?' · ⚖️':''}</div>${r.tags.length?`<div class="row-sub">${r.tags.map(esc).join(' · ')}</div>`:''}</div><span class="row-sub">›</span></div>`});
+if(!S.recipes.length)return h;
+const q=(S.recipeQ||'').trim().toLowerCase();
+if(q||S.recipeShelf){
+const list=q?S.recipes.filter(r=>(r.title+' '+r.tags.join(' ')+' '+(r.ingredients_text||'')).toLowerCase().includes(q)):rbShelfList(S.recipeShelf);
+const title=q?`${list.length} result${list.length===1?'':'s'}`:RB_SHELVES.find(x=>x[0]===S.recipeShelf)[1];
+h+=`<div class="rb-shelf-head"><div class="rb-shelf-title">${esc(title)}</div><span class="rb-more" onclick="S.recipeShelf=null;S.recipeQ='';render()">‹ All shelves</span></div>`;
+h+=list.length?`<div class="rb-grid">${list.map(rbTile).join('')}</div>`:`<div class="empty-state"><div class="empty-icon">🔍</div><div class="empty-text">Nothing matches "${esc(q)}".</div></div>`;
 return h}
+// Spotlight: a different dinner each day.
+const picks=S.recipes.filter(r=>r.tags.includes('dinner')&&!r.estimated);
+if(picks.length){const today=getLocalDate();const n=[...today].reduce((a,c)=>a+c.charCodeAt(0),0);const r=picks[n%picks.length];const a=rbArt(r);
+h+=`<div class="rb-hero" style="background:${a.bg}" onclick="openRecipe(${r.id})"><div class="rb-art">${a.e}</div><div class="rb-hero-body">
+<div class="rb-kicker">Tonight's pick</div><div class="rb-hero-title">${esc(r.title)}</div>
+<div class="rb-meta" style="color:rgba(255,255,255,0.8)">${fmtN(r.per_serving.calories)} cal · ${Math.round(r.per_serving.protein)} g protein per serving${r.cook_minutes?` · ⏱ ${r.cook_minutes} min`:''}${r.batch?' · batch bake':''}</div>
+<div style="display:flex;gap:8px;margin-top:12px"><button class="btn btn-green btn-sm" onclick="event.stopPropagation();useOption('${today}','dinner',${r.id})">Have it for dinner</button><button class="btn btn-g btn-sm" onclick="event.stopPropagation();openRecipe(${r.id})">See recipe</button></div></div></div>`}
+RB_SHELVES.forEach(([key,label])=>{const l=rbShelfList(key);if(!l.length||(key==='new'&&S.recipes.length<6))return;
+h+=`<div class="rb-shelf"><div class="rb-shelf-head"><div class="rb-shelf-title">${label}</div>${l.length>3?`<span class="rb-more" onclick="S.recipeShelf='${key}';render();window.scrollTo(0,0)">See all ${l.length} ›</span>`:''}</div>
+<div class="rb-row">${l.slice(0,12).map(rbTile).join('')}</div></div>`});
+return h}
+// Typing in search re-renders the tab: put the cursor back in the box.
+function renderRecipesKeepFocus(){const el=document.getElementById("rbSearch");const pos=el?el.selectionStart:0;render();const n=document.getElementById("rbSearch");if(n){n.focus();n.setSelectionRange(pos,pos)}}
 
 async function importRecipe(){const ta=document.getElementById("recipeImport");const v=(ta?.value||'').trim();if(!v){toast("Paste links or recipe text",BAD);return}
 const urls=[...new Set(v.match(/https?:\/\/[^\s<>"')]+/g)||[])];

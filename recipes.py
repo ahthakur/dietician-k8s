@@ -191,7 +191,8 @@ def summary(r):
     return {"id": r["id"], "title": r["title"], "tags": r["tags"], "servings": r["servings"],
             "per_serving": per_serving(r), "weighed": bool(r["cooked_weight_g"]),
             "cook_minutes": r.get("cook_minutes") or 0, "estimated": bool(r.get("estimated")),
-            "source": r.get("source") or "", "no_cook": no_cook(r)}
+            "source": r.get("source") or "", "no_cook": no_cook(r), "batch": is_batch(r),
+            "ingredients_text": ", ".join(i.get("name", "") for i in r.get("ingredients") or [])}
 
 
 def no_cook(r):
