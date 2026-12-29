@@ -288,7 +288,7 @@ If it is a planned meal from TODAY'S PLAN eaten as planned (e.g. "had the lunch"
 If the user says it was (or replaced) one of the meals ("chai for breakfast", "had a wrap instead of lunch",
 "skipped dinner and had toast"), add "for_meal": "breakfast" | "lunch" | "snack" | "dinner" to the food or
 routine log, e.g. {{"type": "log", "routine": "Chai", "for_meal": "breakfast"}}. That meal is then done and the
-rest of the day re-balances. Leave for_meal out when no meal is mentioned.
+rest of the day re-balances. Food with no meal mentioned is logged as a snack, so leave for_meal out then.
 
 TYPE 2 - MEAL IDEAS: The user asks for food suggestions.
 Examples: "what should I make for dinner?", "lunch ideas", "need a high protein snack"

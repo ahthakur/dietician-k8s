@@ -1081,16 +1081,19 @@ opts.sort((x,y)=>(y.hit?1:0)-(x.hit?1:0));
 opts.push({key:'food',food:true,label:S.keepFood?`A food: “${S.keepFood}”`:'A food (not a recipe)',sub:'Shown whenever you log it. Tap to change the name'});
 opts.push({key:'pick',label:'Another recipe…',sub:'Choose from your library'});
 opts.push({key:'none',label:"Don't keep the photo"});return opts}
+// Which section of today the food fills: a planned meal picked above, else Snack unless changed.
+function hadAsHtml(){const ms=['breakfast','lunch','snack','dinner'];
+return `<div class="lbl" style="margin-top:14px">Had it as</div><div style="display:flex;gap:6px;flex-wrap:wrap">${ms.map(m=>`<button class="keep-opt ${S.hadAs===m?'on':''}" style="width:auto;margin:0;padding:8px 12px" onclick="S.hadAs='${m}';document.getElementById('hadAs').innerHTML=hadAsHtml()">${MEAL_ICON[m]} ${m[0].toUpperCase()+m.slice(1)}</button>`).join('')}</div>`}
 function keepPhotoHtml(a){S.keepOpts=keepPhotoOptions(a);if(!S.keepOpts.some(o=>o.key===S.keepSel))S.keepSel=S.keepOpts[0].key;
 const pick=S.keepSel==='pick';
-return `<div class="lbl" style="margin-top:14px">Keep this photo for</div>${S.keepOpts.map(o=>`<button class="keep-opt ${S.keepSel===o.key?'on':''}" onclick="S.keepSel='${o.key}';document.getElementById('keepPhoto').innerHTML=keepPhotoHtml(S.snapAnalysis)"><span style="flex:1"><b style="font-weight:600">${esc(o.label)}</b>${o.sub?`<div class="row-sub">${esc(o.sub)}</div>`:''}</span>${o.hit?'<span class="badge" style="background:rgba(74,222,128,0.14);color:#4ADE80">Match</span>':''}</button>`).join('')}
+return `<div class="lbl" style="margin-top:14px">Keep this photo for</div>${S.keepOpts.map(o=>`<button class="keep-opt ${S.keepSel===o.key?'on':''}" onclick="S.keepSel='${o.key}';${o.meal?`S.hadAs='${o.meal}';document.getElementById('hadAs').innerHTML=hadAsHtml();`:''}document.getElementById('keepPhoto').innerHTML=keepPhotoHtml(S.snapAnalysis)"><span style="flex:1"><b style="font-weight:600">${esc(o.label)}</b>${o.sub?`<div class="row-sub">${esc(o.sub)}</div>`:''}</span>${o.hit?'<span class="badge" style="background:rgba(74,222,128,0.14);color:#4ADE80">Match</span>':''}</button>`).join('')}
 ${S.keepSel==='food'?`<input id="keepFoodName" value="${esc(S.keepFood)}" placeholder="e.g. Strawberries with cottage cheese" oninput="S.keepFood=this.value;S.keepFoodEdited=true" style="margin-top:2px">`:''}
 ${pick?`<select id="keepRecipe" style="margin-top:2px">${(S.recipes||[]).map(r=>`<option value="${r.id}">${esc(r.title)}</option>`).join('')}</select>`:''}`}
 // The food name follows the description (edits and re-estimates) until it's typed in directly.
 const foodName=d=>(d||'').replace(/\s*\([^)]*\)/g,'').replace(/\s+/g,' ').trim().slice(0,60);
 function syncKeepFood(){if(S.keepFoodEdited)return;S.keepFood=foodName(document.getElementById("foodDesc")?.value);
 const k=document.getElementById('keepPhoto');if(k)k.innerHTML=keepPhotoHtml(S.snapAnalysis)}
-function showFoodReviewModal(a){S.snapAnalysis=a;S.keepSel=null;S.keepFood=foodName(a.description);S.keepFoodEdited=false;if(!S.recipes)loadRecipes();
+function showFoodReviewModal(a){S.snapAnalysis=a;S.keepSel=null;S.hadAs='snack';S.keepFood=foodName(a.description);S.keepFoodEdited=false;{const f=keepPhotoOptions(a)[0];if(f&&f.meal)S.hadAs=f.meal}if(!S.recipes)loadRecipes();
 const mc=document.getElementById("modalContainer");
 const itemsHtml=(a.items&&a.items.length)?`<div style="margin-bottom:12px;padding:10px 12px;background:rgba(255,255,255,0.04);border-radius:var(--radius-sm);border:1px solid rgba(255,255,255,0.06)">
 <div style="font-size:10px;text-transform:uppercase;letter-spacing:0.1em;color:rgba(255,255,255,0.3);margin-bottom:6px;font-weight:600">Assumed portions <span style="font-weight:400;text-transform:none;letter-spacing:0">(edit to correct)</span></div>
@@ -1106,6 +1109,7 @@ ${itemsHtml}
 <div style="flex:1"><label>Protein (g)</label><input id="foodProt" type="number" value="${a.estimated_protein||0}"></div>
 <div style="flex:1"><label>Fiber (g)</label><input id="foodFib" type="number" value="${a.estimated_fiber||0}"></div>
 </div>
+<div id="hadAs">${hadAsHtml()}</div>
 <div id="keepPhoto">${keepPhotoHtml(a)}</div>
 <button class="btn btn-green btn-full" style="margin-top:20px;font-size:16px;padding:14px" onclick="confirmFoodLog()">Log This Meal</button>
 <button class="btn btn-p btn-full" style="margin-top:8px" onclick="reEstimateFood()">Re-estimate</button>
@@ -1139,7 +1143,7 @@ if(keep.food&&!keepFood){toast("Give the food a name, or choose Don't keep",BAD)
 const keepRecipe=keep.key==='pick'?parseInt(document.getElementById('keepRecipe')?.value):keep.recipe;
 const file=S.snapFile;
 closeModal();
-try{await api("/api/food-log",{method:"POST",body:JSON.stringify({date:logDate,description:desc,calories:cal,protein:prot,fiber:fib,source:"photo",meal:keep.meal||undefined})});
+try{await api("/api/food-log",{method:"POST",body:JSON.stringify({date:logDate,description:desc,calories:cal,protein:prot,fiber:fib,source:"photo",meal:S.hadAs||"snack"})});
 if(file&&keep.key!=='none'){try{const fd=new FormData();fd.append("file",await shrinkPhoto(file),"photo.jpg");
 if(keepRecipe){await apiFetch(`/api/recipes/${keepRecipe}/photo`,{method:"POST",body:fd});loadRecipes()}
 else if(keep.food){fd.append("name",keepFood);await apiFetch("/api/food-photo",{method:"POST",body:fd})}}catch(e){toast("Logged, but the photo didn't save: "+errText(e),BAD)}}

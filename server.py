@@ -296,8 +296,9 @@ async def chat(req: ChatRequest, request: Request):
             prot = result.get("protein", 0)
             fib = result.get("fiber", 0)
             desc = result.get("description", req.message)
+            for_meal = for_meal or "snack"      # food eaten outside a meal still goes somewhere on the day
             add_food_log_entry(log_date, user_id, desc, cal, prot, fib, source="chat",
-                               meal_ref=f"slot:{for_meal}" if for_meal else "")
+                               meal_ref=f"slot:{for_meal}")
             save_quick_log(desc, cal, prot, fib)
             after = planner.get_day(user_id, log_date)
             msg = (f"Logged: {desc} ({cal} cal, {prot}g protein, {fib}g fiber)"

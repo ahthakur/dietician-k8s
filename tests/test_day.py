@@ -284,3 +284,16 @@ def test_food_for_a_meal_and_undo_of_a_planned_portion(client, claude, day):
     # someone else's entries are never touched
     with pytest.raises(ToolError):
         planner.unlog_meal("bob", today, "dinner")
+
+
+def test_food_with_no_meal_goes_to_snack(client, claude, day):
+    calls, replies = claude
+    today, salad, bake, oats = day
+    login(client, "alice")
+    replies.append(json.dumps({"type": "log", "description": "apple", "calories": 90, "protein": 0, "fiber": 4}))
+    r = client.post("/api/chat", json={"message": "had an apple", "date": today}).json()
+    assert "as your snack." in r["message"] and meal(r["day"], "snack")["had_instead"][0]["description"] == "apple"
+    # a photo logged with a chosen meal is linked to it
+    client.post("/api/food-log", json={"date": today, "description": "toast", "calories": 150, "protein": 5,
+                                       "source": "photo", "meal": "lunch"})
+    assert meal(planner.get_day("alice", today), "lunch")["had_instead"][0]["description"] == "toast"
