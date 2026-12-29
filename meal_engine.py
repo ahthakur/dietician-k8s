@@ -9,6 +9,8 @@ from typing import Optional, List
 import json
 import logging
 import httpx
+
+import energy
 from datetime import date, timedelta
 from config import (
     ANTHROPIC_API_KEY, WORKOUTS, SOCIAL_DAYS,
@@ -63,6 +65,17 @@ async def _call_claude_vision(image_b64: str, media_type: str, prompt: str, max_
         return data["content"][0]["text"]
 
 
+def _day_budget(user_id, plan_date, user):
+    """Today's calorie budget from the weekly deficit; falls back to the profile's daily calories."""
+    try:
+        t = energy.week_summary(user_id, str(plan_date))["today"]
+        if t:
+            return t["budget"]
+    except Exception:
+        logger.exception("week budget failed for chat prompt")
+    return user["calories_max"]
+
+
 async def process_chat_message(user_id: str, message: str, plan_date: Optional[date] = None) -> dict:
     """Main chat handler. Determines intent and responds accordingly."""
     if plan_date is None:
@@ -73,7 +86,8 @@ async def process_chat_message(user_id: str, message: str, plan_date: Optional[d
         return {"type": "chat", "message": "Please log in to use the dietician."}
 
     totals = get_food_log_totals(str(plan_date), user_id)
-    remaining_cal = user["calories_max"] - totals["calories"]
+    budget = _day_budget(user_id, plan_date, user)
+    remaining_cal = budget - totals["calories"]
     remaining_prot = user["protein_target"] - totals["protein"]
     remaining_fiber = user["fiber_target"] - totals["fiber"]
 
@@ -98,7 +112,7 @@ async def process_chat_message(user_id: str, message: str, plan_date: Optional[d
 
     system_prompt = f"""You are a personal dietician assistant for {user['name']}.
 
-DAILY TARGETS: {user['calories_min']}-{user['calories_max']} cal, {user['protein_target']}g protein, {user['fiber_target']}g fiber
+TODAY'S CALORIE BUDGET: {budget} cal (from the weekly 3,500 cal deficit goal, includes activity), {user['protein_target']}g protein, {user['fiber_target']}g fiber
 CONSUMED SO FAR TODAY: {totals['calories']} cal, {totals['protein']}g protein, {totals['fiber']}g fiber
 REMAINING: ~{remaining_cal} cal, ~{remaining_prot}g protein, ~{remaining_fiber}g fiber
 {workout_info}{social_info}
@@ -147,7 +161,8 @@ async def generate_meal_ideas(user_id: str, meal_type: str = "dinner", servings:
         return []
 
     totals = get_food_log_totals(str(plan_date), user_id)
-    remaining_cal = user["calories_max"] - totals["calories"]
+    budget = _day_budget(user_id, plan_date, user)
+    remaining_cal = budget - totals["calories"]
     remaining_prot = user["protein_target"] - totals["protein"]
     remaining_fiber = user["fiber_target"] - totals["fiber"]
 

@@ -64,7 +64,8 @@ def test_update_and_delete_are_owner_scoped():
 
 def test_workout_raises_target_and_day_types():
     day = tools.log_workout("alice", "Bootcamp", 45, 400)["day"]
-    assert day["day_type"] == "normal" and day["targets"]["calories"] == 1800 + 400
+    # Fallback profile: rest burn = TDEE 2300; a manual workout counts at 70%; minus 500/day.
+    assert day["day_type"] == "normal" and day["targets"]["calories"] == 2300 + 280 - 500
     assert tools.set_day_type("alice", None, "rest")["day"]["day_type"] == "rest"
     assert tools.set_day_type("alice", None, "vacation")["day"]["day_type"] == "vacation"
     tools.set_day_type("alice", None, "normal")

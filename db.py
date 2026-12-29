@@ -122,6 +122,17 @@ def init_db():
             UNIQUE(user_id, log_date)
         );
 
+        -- Day totals from Apple Health (Active Energy covers workouts and walks). A sync can
+        -- run several times a day; each one sends the day's running totals.
+        CREATE TABLE IF NOT EXISTS daily_activity (
+            user_id TEXT NOT NULL,
+            log_date TEXT NOT NULL,
+            active_energy INTEGER DEFAULT 0,
+            steps INTEGER DEFAULT 0,
+            updated_at TEXT DEFAULT (datetime('now')),
+            PRIMARY KEY (user_id, log_date)
+        );
+
         CREATE TABLE IF NOT EXISTS vacation_days (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id TEXT NOT NULL,
@@ -197,6 +208,9 @@ def init_db():
         "ALTER TABLE users ADD COLUMN fridge_group TEXT DEFAULT ''",
         "ALTER TABLE users ADD COLUMN weight_target REAL DEFAULT 0",
         "ALTER TABLE users ADD COLUMN tdee INTEGER DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN sex TEXT DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN birth_year INTEGER DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN height_cm REAL DEFAULT 0",
     ]:
         try:
             conn.execute(col_sql)
@@ -579,6 +593,68 @@ def delete_workout(user_id, log_date):
 
 
 # ── Users ───────────────────────────────────────
+
+def get_workout_rows_range(user_id, start_date, end_date):
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT log_date, label, calories_burned, source FROM workout_log WHERE user_id = ? AND log_date >= ? AND log_date <= ?",
+        (user_id, start_date, end_date),
+    ).fetchall()
+    conn.close()
+    return {r["log_date"]: dict(r) for r in rows}
+
+
+# ── Daily activity (Apple Health) ───────────────
+
+def upsert_activity(user_id, log_date, active_energy=0, steps=0):
+    """Store the day's running totals. Totals only grow during a day, so keep the larger
+    value: a sync that runs before the Health data catches up can't lower it."""
+    conn = get_conn()
+    conn.execute(
+        """INSERT INTO daily_activity (user_id, log_date, active_energy, steps) VALUES (?, ?, ?, ?)
+           ON CONFLICT(user_id, log_date) DO UPDATE SET
+           active_energy = MAX(active_energy, excluded.active_energy),
+           steps = MAX(steps, excluded.steps), updated_at = datetime('now')""",
+        (user_id, log_date, int(active_energy), int(steps)),
+    )
+    conn.commit()
+    conn.close()
+
+def get_activity_range(user_id, start_date, end_date):
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT log_date, active_energy, steps FROM daily_activity WHERE user_id = ? AND log_date >= ? AND log_date <= ?",
+        (user_id, start_date, end_date),
+    ).fetchall()
+    conn.close()
+    return {r["log_date"]: {"active_energy": r["active_energy"], "steps": r["steps"]} for r in rows}
+
+def get_food_totals_range(user_id, start_date, end_date):
+    """Per-day totals for days that have at least one entry."""
+    conn = get_conn()
+    rows = conn.execute(
+        """SELECT log_date, SUM(calories) AS calories, SUM(protein) AS protein, SUM(fiber) AS fiber
+           FROM food_log WHERE user_id = ? AND log_date >= ? AND log_date <= ? GROUP BY log_date""",
+        (user_id, start_date, end_date),
+    ).fetchall()
+    conn.close()
+    return {r["log_date"]: {"calories": r["calories"] or 0, "protein": r["protein"] or 0, "fiber": r["fiber"] or 0}
+            for r in rows}
+
+
+def update_user_body(google_id, sex=None, birth_year=None, height_cm=None):
+    """Set whichever of sex ('m'/'f'), birth year and height (cm) are given."""
+    fields = {k: v for k, v in (("sex", sex), ("birth_year", birth_year), ("height_cm", height_cm)) if v is not None}
+    if not fields:
+        return
+    conn = get_conn()
+    conn.execute(
+        f"UPDATE users SET {', '.join(f'{k} = ?' for k in fields)}, updated_at = datetime('now') WHERE google_id = ?",
+        (*fields.values(), google_id),
+    )
+    conn.commit()
+    conn.close()
+
 
 def create_or_update_user(google_id, email, name, picture=""):
     conn = get_conn()

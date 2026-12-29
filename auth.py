@@ -67,6 +67,9 @@ async def me(request: Request):
             "fiber_target": user["fiber_target"],
             "weight_target": user.get("weight_target", 0),
             "tdee": user.get("tdee", 0) or 0,
+            "sex": user.get("sex") or "",
+            "birth_year": user.get("birth_year") or 0,
+            "height_cm": user.get("height_cm") or 0,
         },
     })
 

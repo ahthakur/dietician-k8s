@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import db
+import energy
 from config import SOCIAL_DAYS, WORKOUTS
 
 DEFAULT_TZ = "America/Chicago"
@@ -87,12 +88,18 @@ def _is_rest(workout):
 
 
 def compute_day(user_id, day):
-    """Dashboard data for one day. Same shape as /api/today."""
+    """Dashboard data for one day. Same shape as /api/today.
+
+    The calorie target is the day's budget from the weekly deficit (energy.week_summary),
+    so it already includes activity and pays back earlier days of the week.
+    """
     totals = db.get_food_log_totals(day, user_id)
     entries = db.get_food_log(day, user_id)
     targets = get_user_targets(user_id)
     workout = _resolve_workout(user_id, day)
-    workout_cal = workout["calories_burned"] if workout else 0
+    week = energy.week_summary(user_id, day)
+    wt = week["today"]
+    budget = wt["budget"] if wt else targets["calories_max"]
     return {
         "date": day,
         "day_name": date.fromisoformat(day).strftime("%A"),
@@ -103,35 +110,35 @@ def compute_day(user_id, day):
         "totals": totals,
         "entries": entries,
         "targets": {
-            "calories": targets["calories_max"],
-            "calories_adjusted": targets["calories_max"] + workout_cal,
-            "workout_calories": workout_cal,
+            "calories": budget,
+            "calories_adjusted": budget,
+            "workout_calories": wt["activity"] if wt else 0,
             "protein": targets["protein_target"],
             "fiber": targets["fiber_target"],
         },
+        "week": week,
         "weight": db.get_weight(user_id, day),
         "latest_weight": db.get_latest_weight(user_id),
     }
 
 
 def compute_history(user_id, days, ref_date):
-    """Per-day totals with TDEE-based deficit, drinks and vacation flags. Same data as /api/analysis."""
+    """Per-day totals with deficit vs burn (energy.day_burns), drinks and vacation flags. Same data as /api/analysis."""
     history = db.get_food_log_history(user_id, days, reference_date=ref_date)
     targets = get_user_targets(user_id)
     if history:
         start, end = history[0]["log_date"], history[-1]["log_date"]
     else:
         start = end = ref_date
-    workout_map = db.get_workouts_range(user_id, start, end)
+    burns = energy.day_burns(user_id, start, end)
     drinks_map = db.get_drinks_range(user_id, start, end)
     vacation_set = db.get_vacation_range(user_id, start, end)
-    base_cal = targets["tdee"]
     for day in history:
         day["is_vacation"] = day["log_date"] in vacation_set
-        wk_cal = workout_map.get(day["log_date"], 0)
-        day["workout_calories"] = wk_cal
-        day["adjusted_target"] = base_cal + wk_cal
-        day["deficit"] = day["total_cal"] - (base_cal + wk_cal)
+        b = burns[day["log_date"]]
+        day["workout_calories"] = b["activity"]
+        day["adjusted_target"] = b["burn"]
+        day["deficit"] = day["total_cal"] - b["burn"]
         dr = drinks_map.get(day["log_date"])
         day["drinks"] = dr["count"] if dr else 0
         day["drink_calories"] = dr["calories"] if dr else 0
@@ -159,10 +166,9 @@ def _day_summary(user_id, day):
         "day_name": d["day_name"],
         "day_type": day_type,
         "totals": t,
-        "targets": {"calories": tg["calories_adjusted"], "base_calories": tg["calories"],
-                    "workout_calories": tg["workout_calories"], "protein": tg["protein"], "fiber": tg["fiber"]},
+        "targets": {"calories": tg["calories"], "protein": tg["protein"], "fiber": tg["fiber"]},
         "remaining": {
-            "calories": tg["calories_adjusted"] - t["calories"],
+            "calories": tg["calories"] - t["calories"],
             "protein": tg["protein"] - t["protein"],
             "fiber": tg["fiber"] - t["fiber"],
         },
@@ -170,8 +176,20 @@ def _day_summary(user_id, day):
                      "calories": e["calories"], "protein": e["protein"], "fiber": e["fiber"],
                      "time_logged": e["time_logged"]} for e in d["entries"]],
         "workout": d["workout"],
+        "week": _week_brief(d["week"]),
         "weight": d["weight"],
         "latest_weight": d["latest_weight"],
+    }
+
+
+def _week_brief(w):
+    t = w["today"] or {}
+    return {
+        "goal_deficit": w["goal"], "banked_deficit": w["banked"], "still_needed": w["still_needed"],
+        "days_left": w["days_left"], "week": f"{w['week_start']} to {w['week_end']}",
+        "burn_estimate": t.get("burn_estimate"), "activity_calories": t.get("activity"),
+        "steps": t.get("steps"), "floor_applied": t.get("floor_applied", False),
+        "profile_complete": w["profile_complete"],
     }
 
 

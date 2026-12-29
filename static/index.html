@@ -81,6 +81,13 @@ body{font-family:'DM Sans',sans-serif;background:rgb(var(--bg));color:#fff;min-h
 @keyframes fadeSlideIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
 .wb-active{background:linear-gradient(135deg,rgba(251,146,60,0.12) 0%,rgba(251,146,60,0.04) 100%);border:1px solid rgba(251,146,60,0.2);color:#FB923C}
 .wb-none{background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);color:rgba(255,255,255,0.4)}
+.week-card{padding:14px 16px 12px;margin-bottom:16px;border-radius:var(--radius);background:linear-gradient(145deg,rgba(74,222,128,0.08) 0%,rgba(255,255,255,0.02) 100%);border:1px solid rgba(74,222,128,0.15);cursor:pointer;animation:fadeSlideIn 400ms var(--ease-out) both}
+.wk-top{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}
+.wk-title{font-size:11px;text-transform:uppercase;letter-spacing:0.08em;font-weight:600;color:rgba(255,255,255,0.45)}
+.wk-num{font-size:18px;font-weight:700;color:#4ADE80}.wk-num span{font-size:12px;font-weight:500;color:rgba(255,255,255,0.4)}
+.wk-sub{font-size:12px;color:rgba(255,255,255,0.5);margin-top:8px}
+.wk-warn{font-size:12px;color:#FBBF24;margin-top:6px}
+.wk-days{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}.wk-days td{padding:7px 4px;border-bottom:1px solid rgba(255,255,255,0.05)}.wk-days td:not(:first-child){text-align:right}
 .wb-rest{background:linear-gradient(135deg,rgba(74,222,128,0.08) 0%,rgba(74,222,128,0.02) 100%);border:1px solid rgba(74,222,128,0.15);color:var(--green)}
 /* ── Timeline ────────────────────────────────── */
 .timeline{margin-top:28px}
@@ -328,8 +335,12 @@ mc.innerHTML=`<div class="modal-bg" onclick="if(event.target===this)closeModal()
 ${currentUser.picture?`<img src="${currentUser.picture}" style="width:48px;height:48px;border-radius:50%">`:''}
 <div><div style="font-weight:600;font-size:16px">${currentUser.name}</div><div style="font-size:13px;color:rgba(255,255,255,0.4)">${currentUser.email}</div></div>
 </div>
-<label>Daily Calories</label><input id="profCal" type="number" value="${currentUser.calories_max}">
-<label>TDEE <span style="font-weight:400;color:rgba(255,255,255,0.3)">(for deficit tracking)</span></label><input id="profTdee" type="number" value="${currentUser.tdee||currentUser.calories_max}" placeholder="Same as daily calories if unsure">
+<div style="font-size:12px;color:rgba(255,255,255,0.45);line-height:1.5">Used to estimate your daily burn. The goal is a 3,500 cal deficit each week (about 1 lb).</div>
+<div style="display:flex;gap:8px">
+<div style="flex:1"><label>Sex</label><select id="profSex"><option value="">—</option><option value="m" ${currentUser.sex==='m'?'selected':''}>Male</option><option value="f" ${currentUser.sex==='f'?'selected':''}>Female</option></select></div>
+<div style="flex:1"><label>Birth Year</label><input id="profBirth" type="number" value="${currentUser.birth_year||''}" placeholder="e.g. 1986"></div>
+<div style="flex:1"><label>Height</label><input id="profHeight" type="text" value="${currentUser.height_cm?currentUser.height_cm+' cm':''}" placeholder="5'4 or 163 cm"></div>
+</div>
 <label>Protein Target (g)</label><input id="profProt" type="number" value="${currentUser.protein_target}">
 <label>Fiber Target (g)</label><input id="profFib" type="number" value="${currentUser.fiber_target}">
 <div style="border-top:1px solid rgba(255,255,255,0.06);margin-top:16px;padding-top:12px">
@@ -343,15 +354,20 @@ ${currentUser.picture?`<img src="${currentUser.picture}" style="width:48px;heigh
 <button class="btn btn-g btn-full" style="margin-top:8px" onclick="closeModal()">Cancel</button>
 </div></div>`}
 
+function parseHeight(v){v=(v||'').trim().toLowerCase();if(!v)return null;
+const m=v.match(/^(\d+)\s*(?:'|ft|feet|’)\s*(\d+(?:\.\d+)?)?/);if(m)return Math.round((+m[1]*12+(+(m[2]||0)))*25.4)/10;
+const n=parseFloat(v);if(!n)return null;return n>=100?n:(n<9?Math.round(n*304.8)/10:null)}
 async function saveProfile(){
-const cal=parseInt(document.getElementById("profCal").value)||2000;
-const tdee=parseInt(document.getElementById("profTdee").value)||cal;
+const sex=document.getElementById("profSex").value||null;
+const birth=parseInt(document.getElementById("profBirth").value)||null;
+const hRaw=document.getElementById("profHeight").value;const height=parseHeight(hRaw);
+if(hRaw.trim()&&!height){toast("Height: try 5'4 or 163 cm","rgba(239,68,68,0.9)");return}
 const prot=parseInt(document.getElementById("profProt").value)||150;
 const fib=parseInt(document.getElementById("profFib").value)||30;
 const wt=parseFloat(document.getElementById("profWeight").value)||null;
 const wtTarget=parseFloat(document.getElementById("profWeightTarget").value)||null;
-try{await api("/api/profile",{method:"PUT",body:JSON.stringify({calories_max:cal,protein_target:prot,fiber_target:fib,weight_target:wtTarget,current_weight:wt,tdee:tdee})});
-currentUser.calories_max=cal;currentUser.protein_target=prot;currentUser.fiber_target=fib;currentUser.weight_target=wtTarget;currentUser.tdee=tdee;
+try{await api("/api/profile",{method:"PUT",body:JSON.stringify({protein_target:prot,fiber_target:fib,weight_target:wtTarget,current_weight:wt,sex,birth_year:birth,height_cm:height})});
+currentUser.protein_target=prot;currentUser.fiber_target=fib;currentUser.weight_target=wtTarget;if(sex)currentUser.sex=sex;if(birth)currentUser.birth_year=birth;if(height)currentUser.height_cm=height;
 closeModal();toast("Saved","rgba(74,222,128,0.9)");await loadToday()}catch(e){toast("Failed to save","rgba(239,68,68,0.9)")}}
 
 function setTab(t){S.tab=t;const tabs=["home","analysis","fridge","meals"];
@@ -388,6 +404,30 @@ async function loadAnalysis(){try{S.analysisData=await api(`/api/analysis?days=$
 function render(){const e=document.getElementById("content");
 switch(S.tab){case"home":e.innerHTML=renderHome();break;case"analysis":e.innerHTML=renderAnalysis();break;case"fridge":e.innerHTML=renderFridge();break;case"meals":e.innerHTML=renderMeals();break}}
 
+const fmtN=n=>Math.round(n||0).toLocaleString('en-US');
+function renderWeekCard(w){const wt=w.today;
+const pct=Math.max(0,Math.min(100,w.banked/(w.goal||1)*100));
+const usual=w.typical_activity>wt.activity?` (assumes ~${fmtN(w.typical_activity)} activity)`:'';
+const act=(wt.activity||wt.steps)?`<br>So far today: 🔥 ${fmtN(wt.activity)} activity${wt.steps?` · ${fmtN(wt.steps)} steps`:''}`:'';
+return `<div class="week-card" onclick="showWeekDetail()">
+<div class="wk-top"><span class="wk-title">This week's deficit</span><span class="wk-num">${fmtN(w.banked)} <span>/ ${fmtN(w.goal)}</span></span></div>
+<div class="macro-bar-progress" style="position:static;height:6px;border-radius:3px;background:rgba(255,255,255,0.06)"><div class="macro-bar-fill" style="width:${pct}%;height:100%;border-radius:3px;background:linear-gradient(90deg,#4ADE80,#22C55E)"></div></div>
+<div class="wk-sub">${w.days_left} day${w.days_left===1?'':'s'} left · today's burn ~${fmtN(wt.burn_estimate)}${usual}${act}</div>
+${wt.floor_applied?`<div class="wk-warn">Budget held at your ${fmtN(w.floor)} cal minimum, so this week will fall short of 3,500.</div>`:''}
+${!w.profile_complete?`<div class="wk-warn" onclick="event.stopPropagation();showProfileMenu()">Add sex, birth year and height in Profile for an accurate burn →</div>`:''}
+</div>`}
+function showWeekDetail(){const w=S.today?.week;if(!w)return;
+const rows=w.days.map(d=>{const nm=new Date(d.date+'T12:00:00').toLocaleDateString('en-US',{weekday:'short'});
+if(d.vacation)return`<tr><td>${nm}</td><td colspan="3" style="color:rgba(255,255,255,0.35)">Vacation</td></tr>`;
+if('deficit' in d)return`<tr><td>${nm}</td><td>${d.logged?fmtN(d.eaten):'—'}</td><td>${fmtN(d.burn)}</td><td style="color:${d.deficit>=0?'#4ADE80':'#EF4444'}">${d.logged?fmtN(d.deficit):'on budget'}</td></tr>`;
+const isT=d.date===w.today?.date;return`<tr style="${isT?'font-weight:600':''}"><td>${nm}${isT&&d.date===getLocalDate()?' (today)':''}</td><td>${isT?fmtN(d.eaten||0):''}</td><td>~${fmtN(d.burn_estimate)}</td><td style="color:rgba(255,255,255,0.4)">${isT?'budget '+fmtN(w.today.budget):''}</td></tr>`}).join('');
+document.getElementById("modalContainer").innerHTML=`<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal">
+<h3>This week</h3>
+<div style="font-size:13px;color:rgba(255,255,255,0.55);line-height:1.5">Goal: ${fmtN(w.goal)} cal deficit (about ${(w.goal/3500).toFixed(1)} lb). Banked ${fmtN(w.banked)}, ${fmtN(Math.max(0,w.still_needed))} to go over ${w.days_left} day${w.days_left===1?'':'s'}. Days you didn't log count as on budget. Activity counts at 70% because watches overestimate.</div>
+<table class="wk-days"><tr style="color:rgba(255,255,255,0.4);font-size:11px"><td>DAY</td><td>ATE</td><td>BURN</td><td>DEFICIT</td></tr>${rows}</table>
+<button class="btn btn-g btn-full" style="margin-top:16px" onclick="closeModal()">Close</button>
+</div></div>`}
+
 function renderHome(){
 if(!S.today)return'<div style="text-align:center;padding:40px;color:rgba(255,255,255,0.3)">Loading...</div>';
 const t=S.today._viewTotals||S.today.totals,tg=S.today.targets,u={color:"#3B82F6"};
@@ -405,10 +445,12 @@ else{h+=`<div class="workout-bar wb-none" onclick="showWorkoutModal()" style="cu
 
 
 
+const w=S.today.week;
+if(w&&w.today)h+=renderWeekCard(w);
+
 const calMax=tg.calories_adjusted||tg.calories;
-const wkCal=tg.workout_calories||0;
 h+=`<div class="macro-bar">`;
-[{label:"Calories",val:t.calories,max:calMax,color:u.color,unit:"",extra:wkCal?` <span style="font-size:11px;color:#4ADE80">(+${wkCal} workout)</span>`:''},
+[{label:"Cal budget",val:t.calories,max:calMax,color:u.color,unit:"",extra:''},
  {label:"Protein",val:t.protein,max:tg.protein,color:"#4ADE80",unit:"g",extra:''},
  {label:"Fiber",val:t.fiber,max:tg.fiber,color:"#FBBF24",unit:"g",extra:''}
 ].forEach(m=>{
@@ -605,9 +647,9 @@ h+=`<div class="avg-card">
 <div class="avg-row">
 <div class="avg-item"><span style="color:${defColor}">${absAvgDeficit}</span><span> cal/day ${totalDeficit<=0?'deficit':'surplus'}</span></div>
 <div class="avg-item"><span style="color:${defColor}">${absTotalDeficit}</span><span> cal total</span></div>
-<div class="avg-item"><span style="color:#4ADE80">${totalWkCal}</span><span> workout cal</span></div>
+<div class="avg-item"><span style="color:#4ADE80">${totalWkCal}</span><span> activity cal</span></div>
 </div>
-<div style="text-align:center;margin-top:10px;font-size:12px;color:rgba(255,255,255,0.5)">${totalDeficit<=0?`On track: ~${lbsLost} lbs loss (3500 cal = 1 lb)`:`Over TDEE by ${absTotalDeficit} cal (~${lbsLost} lbs gain)`}</div>
+<div style="text-align:center;margin-top:10px;font-size:12px;color:rgba(255,255,255,0.5)">${totalDeficit<=0?`On track: ~${lbsLost} lbs loss (3500 cal = 1 lb)`:`Over burn by ${absTotalDeficit} cal (~${lbsLost} lbs gain)`}</div>
 </div>`}
 
 const totalDrinks=data.reduce((s,d)=>s+(d.drinks||0),0);

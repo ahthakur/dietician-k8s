@@ -4,7 +4,7 @@ Chat-first interface with food logging and on-demand recipes.
 """
 
 from __future__ import annotations
-from typing import Optional, List
+from typing import Literal, Optional, List
 
 import asyncio
 import logging
@@ -25,7 +25,7 @@ import mcp_auth
 import mcp_server
 from config import HOST, PORT, ANTHROPIC_API_KEY, WORKOUTS, SOCIAL_DAYS, SESSION_SECRET, SYNC_TOKEN
 from auth import login as auth_login, callback as auth_callback, me as auth_me, logout as auth_logout, require_auth
-from db import get_user, update_user_targets, update_user_timezone
+from db import get_user, update_user_targets, update_user_timezone, update_user_body, upsert_activity
 from db import (get_workout, get_latest_workout, set_workout, delete_workout,
     get_workouts_range, get_drinks_range, set_vacation, unset_vacation,
     is_vacation, get_vacation_range)
@@ -134,12 +134,15 @@ class UpdateFridgeItemRequest(BaseModel):
     category: Optional[str] = None
 
 class UpdateProfileRequest(BaseModel):
-    calories_max: int
+    calories_max: Optional[int] = None
     protein_target: int
     fiber_target: int
     weight_target: Optional[float] = None
     current_weight: Optional[float] = None
     tdee: Optional[int] = None
+    sex: Optional[Literal["m", "f"]] = None
+    birth_year: Optional[int] = Field(None, ge=1900, le=2020)
+    height_cm: Optional[float] = Field(None, ge=100, le=250)
 
 class WorkoutRequest(BaseModel):
     time: str = ""
@@ -175,7 +178,10 @@ get_user_targets = tools.get_user_targets
 @app.put("/api/profile")
 async def update_profile(req: UpdateProfileRequest, request: Request):
     user_id = require_auth(request)
-    update_user_targets(user_id, req.calories_max, req.protein_target, req.fiber_target, req.weight_target, req.tdee)
+    current = get_user_targets(user_id)
+    update_user_targets(user_id, req.calories_max or current["calories_max"], req.protein_target,
+                        req.fiber_target, req.weight_target, req.tdee or current["tdee"])
+    update_user_body(user_id, req.sex, req.birth_year, req.height_cm)
     if req.current_weight:
         today = get_client_date(request)
         log_weight(user_id, today, req.current_weight)
@@ -330,35 +336,44 @@ async def sync_apple_health(request: Request, token: Optional[str] = None, user_
 
     body = await request.json()
     logger.info(f"Workout sync body: {body}")
-    # Try exact key, then fallback to any key containing "calori"
-    cal_raw = body.get("active_calories") or body.get("active calories")
-    if cal_raw is None:
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Expected a JSON object")
+
+    def number(exact, fuzzy):
+        # Exact keys first, then any key containing `fuzzy` (iOS Shortcuts names vary).
+        for k in exact:
+            if body.get(k) is not None:
+                return body[k]
         for k, v in body.items():
-            if "calori" in k.lower() and isinstance(v, (int, float)):
-                cal_raw = v
-                break
-    cal = int(float(cal_raw or 0))
-    dur = int(float(body.get("total_duration_min", 0)))
+            if fuzzy in k.lower() and isinstance(v, (int, float, str)):
+                return v
+        return 0
+
+    def to_int(v):
+        try:
+            return max(0, int(float(v or 0)))
+        except (TypeError, ValueError):
+            return 0
+
+    cal = to_int(number(("active_calories", "active calories", "active_energy"), "calori"))
+    steps = to_int(number(("steps",), "step"))
+    dur = to_int(body.get("total_duration_min", 0))
     raw_date = body.get("date", "")
     d = raw_date if isinstance(raw_date, str) and len(raw_date) == 10 else get_client_date(request)
     if is_vacation(user_id, d):
         return {"status": "skipped", "message": "Vacation day — sync skipped"}
-    workouts = body.get("workouts", [])
-    if cal <= 0:
-        return {"status": "skipped", "message": "No active calories to sync"}
-    labels = []
-    for w in (workouts[:3] if workouts else []):
-        if isinstance(w, dict):
-            labels.append(w.get("type", "Workout"))
-        else:
-            labels.append(str(w))
-    label = ", ".join(labels) if labels else "Workout"
-    first_time = ""
-    if workouts and isinstance(workouts[0], dict):
-        first_time = workouts[0].get("start_time", "")
-    set_workout(user_id, d, time=first_time, duration_min=dur,
-                label=label, calories_burned=cal, source="apple_health")
-    return {"status": "synced", "date": d, "active_calories": cal}
+    if cal <= 0 and steps <= 0:
+        return {"status": "skipped", "message": "No active calories or steps to sync"}
+    # Day totals (workouts + walks). Counted toward burn by energy.py.
+    upsert_activity(user_id, d, cal, steps)
+    workouts = body.get("workouts") or []
+    if isinstance(workouts, list) and workouts:
+        # Named workouts only label the day; calories come from the day's Active Energy.
+        labels = [w.get("type", "Workout") if isinstance(w, dict) else str(w) for w in workouts[:3]]
+        first_time = workouts[0].get("start_time", "") if isinstance(workouts[0], dict) else ""
+        set_workout(user_id, d, time=first_time, duration_min=dur,
+                    label=", ".join(labels), calories_burned=cal, source="apple_health")
+    return {"status": "synced", "date": d, "active_calories": cal, "steps": steps}
 
 
 # ── Food Log ─────────────────────────────────────

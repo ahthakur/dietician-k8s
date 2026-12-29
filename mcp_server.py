@@ -104,16 +104,21 @@ class FridgeItem(BaseModel):
 
 @mcp.tool(annotations=READ)
 def get_today(date: DateArg = None) -> dict:
-    """Get the user's food diary for a day: totals, targets (calories include today's
-    workout burn), what's REMAINING, each entry with its id, the workout, day type
-    (normal/rest/vacation) and weight. Call before suggesting food, before answering
-    "how am I doing today", and to find entry ids for corrections."""
+    """Get the user's food diary for a day: totals, targets, what's REMAINING, each entry
+    with its id, the workout, day type (normal/rest/vacation), weight, and the week.
+    The goal is a 3,500 kcal deficit per week (1 lb), counted Monday to Sunday, so the
+    calorie target is that day's budget: estimated burn (rest + Apple Health activity,
+    discounted for watch overestimation) minus a share of the deficit still needed. A big
+    day lowers the budgets of the days after it; a lighter day raises them. `week` shows
+    the deficit banked so far and still needed. Call before suggesting food, before
+    answering "how am I doing today", and to find entry ids for corrections."""
     return _call(tools.get_today, date)
 
 
 @mcp.tool(annotations=READ)
 def get_progress(days: Literal[7, 14, 30] = 7) -> dict:
-    """Get multi-day progress: per-day calories, protein, fiber, deficit vs TDEE+workout,
+    """Get multi-day progress: per-day calories, protein, fiber, deficit vs that day's burn
+    (negative = deficit),
     and drinks, plus a summary (averages, total deficit, estimated weight change at
     3500 kcal/lb) and weight trend vs goal. Vacation days are excluded from the summary.
     Use when the user asks how they're doing over time or about weight loss."""
@@ -168,9 +173,10 @@ def delete_food(entry_id: int) -> dict:
 
 @mcp.tool(annotations=WRITE)
 def log_workout(label: str, duration_min: int, calories_burned: int, date: DateArg = None) -> dict:
-    """Record a workout the user tells you about. Workouts normally sync from Apple
-    Health, so use this only for one that's missing. Replaces that day's workout. Burned
-    calories raise the day's calorie target."""
+    """Record a workout the user tells you about. Activity normally syncs from Apple
+    Health (Active Energy and steps), so use this only for a workout done without a
+    watch. Replaces that day's workout. It counts at 70% toward the day's burn, and isn't
+    added on top of synced Active Energy, which already includes it."""
     return _call(tools.log_workout, label, duration_min, calories_burned, date)
 
 
