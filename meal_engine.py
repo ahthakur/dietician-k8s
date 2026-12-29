@@ -59,7 +59,9 @@ def _reply_text(data):
     return text
 
 
-async def _call_claude(prompt: str, system: str = "", max_tokens: int = 1500, history=None, timeout: float = 60) -> str:
+async def _call_claude(prompt: str, system: str = "", max_tokens: int = 1500, history=None, timeout: float = 60,
+                       schema: dict = None) -> str:
+    """Reply text. With schema, the API holds the reply to that JSON schema (structured outputs)."""
     headers = {
         "Content-Type": "application/json",
         "x-api-key": ANTHROPIC_API_KEY,
@@ -69,10 +71,16 @@ async def _call_claude(prompt: str, system: str = "", max_tokens: int = 1500, hi
     body = {"model": MODEL, "max_tokens": max_tokens + THINKING_ROOM, "messages": messages}
     if system:
         body["system"] = system
+    if schema:
+        body["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(API_URL, json=body, headers=headers)
         resp.raise_for_status()
-        return _reply_text(resp.json())
+        data = resp.json()
+    if schema and data.get("stop_reason") != "end_turn":
+        # Cut off (max_tokens) or the schema couldn't be met: the JSON is not usable.
+        raise ValueError(f"Claude stopped early (stop_reason: {data.get('stop_reason')})")
+    return _reply_text(data)
 
 
 async def _call_claude_vision(image_b64: str, media_type: str, prompt: str, max_tokens: int = 2000) -> str:
@@ -587,8 +595,8 @@ WEEK_PLAN_PROMPT = """You plan a week of home cooking for a household trying to 
 feeling deprived. They cook mostly once a week (the cook/bake day) and eat together. The app sizes each person's
 portion from their own calorie budget, so you only choose WHICH dish goes in each meal slot.
 
-Respond with ONLY this JSON (no markdown fences, no extra text):
-{"meals": {"monday": {"lunch": 7, "dinner": 9}, "tuesday": {...}, ... "sunday": {...}},
+Respond with this JSON:
+{"meals": {"monday": {"breakfast": null, "lunch": 7, "snack": null, "dinner": 9}, "tuesday": {...}, ... "sunday": {...}},
  "batch": [7, 9],
  "prep": [{"title": "Bake the chicken traybake", "detail": "what to do, oven temp, what can share the oven",
            "minutes": 45}],
@@ -596,7 +604,8 @@ Respond with ONLY this JSON (no markdown fences, no extra text):
  "notes": "one or two sentences on the plan"}
 
 Rules:
-- Plan exactly the meals listed under MEALS TO PLAN for every day.
+- Plan exactly the meals listed under MEALS TO PLAN for every day; use null for the other meal slots.
+- Keep prep details and notes short (one or two sentences each).
 - "batch": ids of the dishes made in bulk on the cook day and eaten as leftovers. Every other dish is cooked fresh
   on the day it's eaten and costs its cook_minutes that day.
 - COOKING LIMIT: fresh cooking on any day except the cook day must total at most {cap} minutes (each recipe's
@@ -621,8 +630,45 @@ Rules:
 COOK_CAP_MINUTES = 60
 
 
+_SLOT = {"anyOf": [{"type": "integer"}, {"type": "string"}, {"type": "null"}]}
+_MEAL_NAMES = ("breakfast", "lunch", "snack", "dinner")
+_DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def _obj(props, required=None):
+    return {"type": "object", "properties": props, "required": list(required or props), "additionalProperties": False}
+
+
+_NUM = {"type": "number"}
+WEEK_PLAN_SCHEMA = _obj({
+    "meals": _obj({d: _obj({m: _SLOT for m in _MEAL_NAMES}) for d in _DAYS}),
+    "batch": {"type": "array", "items": {"anyOf": [{"type": "integer"}, {"type": "string"}]}},
+    "prep": {"type": "array", "items": _obj({"title": {"type": "string"}, "detail": {"type": "string"},
+                                              "minutes": {"type": "integer"}})},
+    "new_recipes": {"type": "array", "items": _obj({
+        "ref": {"type": "string"}, "title": {"type": "string"}, "servings": _NUM,
+        "ingredients": {"type": "array", "items": _obj({
+            "name": {"type": "string"}, "amount": {"type": "string"}, "grams": _NUM,
+            "aisle": {"type": "string", "enum": ["produce", "protein", "dairy", "grains", "bakery", "pantry",
+                                                 "spices", "frozen", "other"]},
+            "calories": _NUM, "protein": _NUM, "fiber": _NUM})},
+        "steps": {"type": "array", "items": {"type": "string"}},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "cook_minutes": {"type": "integer"}})},
+    "notes": {"type": "string"},
+})
+
+
 async def generate_week_plan(context: str, library_size: int) -> dict:
     need = 4
     prompt = WEEK_PLAN_PROMPT.replace("{need}", str(need)).replace("{cap}", str(COOK_CAP_MINUTES))
-    raw = await _call_claude(context, system=prompt, max_tokens=8000 if library_size < need else 3000, timeout=180)
-    return _parse_recipe_json(raw)
+    budget = 12000 if library_size < need else 6000
+    last = None
+    for attempt in range(2):        # one retry: a cut-off or failed reply is rare and usually works the second time
+        try:
+            raw = await _call_claude(context, system=prompt, max_tokens=budget, timeout=240, schema=WEEK_PLAN_SCHEMA)
+            return _parse_recipe_json(raw)
+        except (ValueError, json.JSONDecodeError) as e:
+            last = e
+            logger.warning("Week plan reply unusable (attempt %d): %s", attempt + 1, e)
+    raise last

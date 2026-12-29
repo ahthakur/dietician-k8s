@@ -820,13 +820,15 @@ async def generate_plan(req: PlanGenerateRequest, request: Request):
     user_id = require_auth(request)
     if not ANTHROPIC_API_KEY:
         raise HTTPException(status_code=500, detail="ANTHROPIC_API_KEY not configured")
+    return planner.start_generate(user_id, req.week_start, req.notes)
+
+@app.get("/api/plan/generate/{job_id}")
+async def generate_plan_job(job_id: str, request: Request):
+    user_id = require_auth(request)
     try:
-        return await planner.generate(user_id, req.week_start, req.notes)
+        return planner.plan_job(user_id, job_id)
     except tools.ToolError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        logger.exception(f"Meal plan failed for {user_id}: {e}")
-        raise HTTPException(status_code=502, detail="Couldn't make a plan this time. Try again.")
+        raise HTTPException(status_code=404, detail=str(e))
 
 @app.put("/api/plan/slot")
 async def plan_slot(req: PlanSlotRequest, request: Request):

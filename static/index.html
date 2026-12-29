@@ -1478,8 +1478,10 @@ async function generatePlan(){
 const foods=document.getElementById("planFoods").value.trim();const bake=parseInt(document.getElementById("planBake").value);const notes=document.getElementById("planNotes").value.trim();
 S.planLoading=true;render();
 try{await apiJ("/api/plan/prefs",{method:"PUT",body:JSON.stringify({foods,bake_day:bake})});
-S.plan=await apiJ("/api/plan/generate",{method:"POST",body:JSON.stringify({week_start:S.logDate||getLocalDate(),notes})});
-toast("Your week is planned",OK);loadRecipes()}catch(e){toast(errText(e),BAD)}
+let j=await apiJ("/api/plan/generate",{method:"POST",body:JSON.stringify({week_start:S.logDate||getLocalDate(),notes})});
+for(let i=0;j.status==="running"&&i<120;i++){await new Promise(r=>setTimeout(r,3000));j=await apiJ(`/api/plan/generate/${j.job}`)}
+if(j.status!=="done")throw new Error(j.error||"Still planning. Check the Week tab again in a minute.");
+S.plan=j.plan;toast("Your week is planned",OK);loadRecipes()}catch(e){toast(errText(e),BAD)}
 S.planLoading=false;render()}
 
 async function logPlanned(day,meal){

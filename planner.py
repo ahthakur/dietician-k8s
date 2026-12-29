@@ -7,6 +7,7 @@ make, and one grocery list with combined quantities. Changing a slot rebuilds th
 list and keeps what was already ticked off.
 """
 
+import logging
 import math
 import re
 from datetime import date, timedelta
@@ -15,6 +16,8 @@ import db
 import energy
 import recipes
 from tools import ToolError, get_user_today
+
+logger = logging.getLogger("dietician.planner")
 
 MEALS = ("breakfast", "lunch", "snack", "dinner")
 DAY_NAMES = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
@@ -302,6 +305,43 @@ async def generate(user_id, week_start=None, notes=""):
     if not isinstance(choice, dict) or not choice.get("meals"):
         raise ToolError("Couldn't make a plan this time. Try again.")
     return assemble(user_id, week_start, choice, get_prefs(user_id))
+
+
+# Plan generation takes a minute or more (longer than a proxied request may stay open),
+# so it runs in the background and the page polls.
+PLAN_JOBS = {}
+
+
+def start_generate(user_id, week_start=None, notes=""):
+    """Start making a plan. Returns the job to poll with plan_job()."""
+    import asyncio
+    import secrets
+    for jid, j in PLAN_JOBS.items():       # one at a time per user: a second tap joins the first
+        if j["user_id"] == user_id and j["status"] == "running":
+            return plan_job(user_id, jid)
+    job_id = secrets.token_urlsafe(8)
+    PLAN_JOBS[job_id] = {"user_id": user_id, "status": "running", "plan": None, "error": None}
+    asyncio.get_running_loop().create_task(_run_generate(job_id, week_start, notes))
+    return plan_job(user_id, job_id)
+
+
+async def _run_generate(job_id, week_start, notes):
+    job = PLAN_JOBS[job_id]
+    try:
+        job["plan"] = await generate(job["user_id"], week_start, notes)
+        job["status"] = "done"
+    except ToolError as e:
+        job["status"], job["error"] = "error", str(e)
+    except Exception as e:
+        logger.exception(f"Meal plan failed for {job['user_id']}: {e}")
+        job["status"], job["error"] = "error", "Couldn't make a plan this time. Try again."
+
+
+def plan_job(user_id, job_id):
+    job = PLAN_JOBS.get(job_id)
+    if not job or job["user_id"] != user_id:
+        raise ToolError("No plan job with that id.")
+    return {"job": job_id, "status": job["status"], "plan": job["plan"], "error": job["error"]}
 
 
 # ── Reading and changing a plan ─────────────────

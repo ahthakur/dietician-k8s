@@ -1,6 +1,7 @@
 """Weekly meal plan (planner.py) with Claude's slot choices stubbed."""
 
 import asyncio
+import time
 from datetime import date, timedelta
 
 import pytest
@@ -118,8 +119,18 @@ def test_plan_routes(client, household, monkeypatch):
     monkeypatch.setattr(meal_engine, "generate_week_plan", fake)
     login(client, "alice")
     assert client.get("/api/plan").json()["plan"] is None
-    p = client.post("/api/plan/generate", json={"notes": "more fish"}).json()
+    j = client.post("/api/plan/generate", json={"notes": "more fish"}).json()
+    for _ in range(50):
+        if j["status"] != "running":
+            break
+        time.sleep(0.05)
+        j = client.get(f"/api/plan/generate/{j['job']}").json()
+    assert j["status"] == "done", j
+    p = j["plan"]
     assert p["week_start"] == week and "more fish" in seen["ctx"]
+    login(client, "bob")
+    assert client.get(f"/api/plan/generate/{j['job']}").status_code == 404
+    login(client, "alice")
     assert client.put("/api/plan/grocery", json={"week_start": week, "name": "berries", "checked": True}).status_code == 200
     assert client.put("/api/plan/slot", json={"date": week, "meal": "lunch", "recipe_id": None}).json()["plan"]["days"][0]["meals"]["lunch"] is None
     assert client.put("/api/plan/prefs", json={"bake_day": 6, "foods": "veg"}).json()["foods"] == "veg"
@@ -140,3 +151,57 @@ def test_init_db_moves_old_meal_plans_table(tmp_path, monkeypatch):
     c = sqlite3.connect(path)
     assert "household_id" in [r[1] for r in c.execute("PRAGMA table_info(meal_plans)")]
     assert c.execute("SELECT count(*) FROM meal_plans_legacy").fetchone()[0] == 1
+
+
+def test_week_plan_uses_schema_and_retries(monkeypatch):
+    calls = []
+
+    async def fake(prompt, system="", max_tokens=0, timeout=0, schema=None, **kw):
+        calls.append(schema)
+        if len(calls) == 1:
+            return '{"meals": {"monday": {"lunch": 1, "dinner": "oops}'   # cut off / invalid
+        return '{"meals": {}, "batch": [], "prep": [], "new_recipes": [], "notes": "ok"}'
+    monkeypatch.setattr(meal_engine, "_call_claude", fake)
+    out = asyncio.run(meal_engine.generate_week_plan("ctx", 10))
+    assert out["notes"] == "ok" and len(calls) == 2
+    assert calls[0] is meal_engine.WEEK_PLAN_SCHEMA
+
+
+def test_week_plan_schema_is_strict():
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("type") == "object":
+                assert node["additionalProperties"] is False
+                assert set(node["required"]) == set(node["properties"])
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+    walk(meal_engine.WEEK_PLAN_SCHEMA)
+    days = meal_engine.WEEK_PLAN_SCHEMA["properties"]["meals"]["properties"]
+    assert set(days) == set(planner.DAY_NAMES) and set(days["monday"]["properties"]) == set(planner.MEALS)
+
+
+def test_call_claude_sends_schema_and_rejects_cut_off(monkeypatch):
+    import httpx
+    sent = {}
+
+    class Resp:
+        def __init__(self, data): self.data = data
+        def raise_for_status(self): pass
+        def json(self): return self.data
+
+    replies = [{"stop_reason": "max_tokens", "content": [{"type": "text", "text": "{"}]},
+               {"stop_reason": "end_turn", "content": [{"type": "thinking", "thinking": ""},
+                                                       {"type": "text", "text": "{}"}]}]
+
+    async def post(self, url, json=None, headers=None):
+        sent.update(json)
+        return Resp(replies.pop(0))
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    schema = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
+    with pytest.raises(ValueError, match="max_tokens"):
+        asyncio.run(meal_engine._call_claude("hi", schema=schema))
+    assert sent["output_config"] == {"format": {"type": "json_schema", "schema": schema}}
+    assert asyncio.run(meal_engine._call_claude("hi", schema=schema)) == "{}"
