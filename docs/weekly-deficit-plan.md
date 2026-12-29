@@ -1,6 +1,6 @@
 # Plan: Weekly Deficit, Meal Plans and Recipes
 
-**Status:** Phase 1 (burn and weekly budget) built and tested locally 2026-12-28; not committed or deployed. The Apple Health Shortcuts need updating (see below).
+**Status:** All six phases built on branch `weekly-deficit` (2026-12-28) and tested locally; not deployed yet. After deploying: both of us fill in sex, birth year and height in Profile, set the usual week (Fri/Sat drinks), and update the Apple Health Shortcuts (see below).
 
 ## Goal
 
@@ -155,6 +155,9 @@ data, so it naturally comes last.
   planned events in phase 2.
 - **Recipe source:** Adam Hoad's channel on mealfinder.app (https://mealfinder.app/channels/adam-hoad). Check in
   phase 3 how recipes there can be imported (structured data, terms of use) before building around it.
+  Checked: the site indexes creators' YouTube videos; recipe pages are public and serve the full caption (grams,
+  steps, nutrition) as markdown, so link import works one recipe at a time. Its terms forbid scraping, so the app
+  never bulk-imports a channel.
 
 ## Phase 1 as built
 

@@ -524,11 +524,15 @@ async def get_analysis(request: Request, days: int = 7):
         "history": history,
         "active_days": len(active_history),
         "targets": {
-            "calories": targets["calories_max"],
+            # Chart reference line: the average daily budget (burn minus the 500/day share).
+            "calories": (round(sum(d["adjusted_target"] for d in active_history) / len(active_history)) - 500
+                         if active_history else targets["calories_max"]),
             "protein": targets["protein_target"],
             "fiber": targets["fiber_target"],
         },
         "weight": weight_data,
+        "trend": h["trend"],
+        "calibration": h["calibration"],
     }
 
 
