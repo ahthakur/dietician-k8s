@@ -133,6 +133,17 @@ def init_db():
             PRIMARY KEY (user_id, log_date)
         );
 
+        -- Planned extra calories for a day (drinks, dinner out). calories = 0 cancels the
+        -- user's usual event (users.usual_events) on that date.
+        CREATE TABLE IF NOT EXISTS planned_events (
+            user_id TEXT NOT NULL,
+            event_date TEXT NOT NULL,
+            label TEXT NOT NULL,
+            calories INTEGER NOT NULL,
+            created_at TEXT DEFAULT (datetime('now')),
+            PRIMARY KEY (user_id, event_date)
+        );
+
         CREATE TABLE IF NOT EXISTS vacation_days (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id TEXT NOT NULL,
@@ -211,6 +222,7 @@ def init_db():
         "ALTER TABLE users ADD COLUMN sex TEXT DEFAULT ''",
         "ALTER TABLE users ADD COLUMN birth_year INTEGER DEFAULT 0",
         "ALTER TABLE users ADD COLUMN height_cm REAL DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN usual_events TEXT DEFAULT '[]'",
     ]:
         try:
             conn.execute(col_sql)
@@ -508,6 +520,16 @@ def save_chat_message(user_id, role, content, chat_date):
     conn.commit()
     conn.close()
 
+def get_recent_chat(user_id, chat_date, limit=12):
+    """The latest `limit` messages of the day, oldest first."""
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT role, content FROM chat_history WHERE user_id = ? AND chat_date = ? ORDER BY id DESC LIMIT ?",
+        (user_id, chat_date, limit),
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in reversed(rows)]
+
 def get_chat_history(user_id, chat_date, limit=20):
     conn = get_conn()
     rows = conn.execute(
@@ -558,6 +580,16 @@ DRINK_KEYWORDS = ('beer', 'wine', 'cocktail', 'whiskey', 'whisky', 'vodka', 'rum
     'manhattan', 'cosmopolitan', 'pina colada', 'alcohol', 'ale',
     'lager', 'stout', 'ipa', 'pilsner', 'malt', 'cider', 'brandy', 'cognac', 'aperol')
 
+_DRINK_RE = None
+
+def is_drink(text):
+    """Whole-word match on DRINK_KEYWORDS (plural ok), so "kale" isn't "ale"."""
+    global _DRINK_RE
+    if _DRINK_RE is None:
+        import re
+        _DRINK_RE = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in DRINK_KEYWORDS) + r")s?\b", re.I)
+    return bool(_DRINK_RE.search(text or ""))
+
 def get_drinks_range(user_id, start_date, end_date):
     conn = get_conn()
     rows = conn.execute(
@@ -567,8 +599,7 @@ def get_drinks_range(user_id, start_date, end_date):
     conn.close()
     drinks = {}
     for r in rows:
-        desc_lower = r["description"].lower()
-        if any(k in desc_lower for k in DRINK_KEYWORDS):
+        if is_drink(r["description"]):
             d = r["log_date"]
             if d not in drinks:
                 drinks[d] = {"count": 0, "calories": 0}
@@ -640,6 +671,51 @@ def get_food_totals_range(user_id, start_date, end_date):
     conn.close()
     return {r["log_date"]: {"calories": r["calories"] or 0, "protein": r["protein"] or 0, "fiber": r["fiber"] or 0}
             for r in rows}
+
+
+# ── Planned events ──────────────────────────────
+
+def set_event(user_id, event_date, label, calories):
+    conn = get_conn()
+    conn.execute(
+        """INSERT INTO planned_events (user_id, event_date, label, calories) VALUES (?, ?, ?, ?)
+           ON CONFLICT(user_id, event_date) DO UPDATE SET label = excluded.label, calories = excluded.calories""",
+        (user_id, event_date, label, int(calories)),
+    )
+    conn.commit()
+    conn.close()
+
+def delete_event(user_id, event_date):
+    conn = get_conn()
+    cur = conn.execute("DELETE FROM planned_events WHERE user_id = ? AND event_date = ?", (user_id, event_date))
+    conn.commit()
+    conn.close()
+    return cur.rowcount > 0
+
+def get_events_range(user_id, start_date, end_date):
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT event_date, label, calories FROM planned_events WHERE user_id = ? AND event_date >= ? AND event_date <= ?",
+        (user_id, start_date, end_date),
+    ).fetchall()
+    conn.close()
+    return {r["event_date"]: {"label": r["label"], "calories": r["calories"]} for r in rows}
+
+def get_usual_events(user_id):
+    """[{"weekday": 0-6 (Mon=0), "label", "calories"}]"""
+    user = get_user(user_id) or {}
+    try:
+        events = json.loads(user.get("usual_events") or "[]")
+    except ValueError:
+        return []
+    return [e for e in events if isinstance(e, dict)]
+
+def set_usual_events(user_id, events):
+    conn = get_conn()
+    conn.execute("UPDATE users SET usual_events = ?, updated_at = datetime('now') WHERE google_id = ?",
+                 (json.dumps(events), user_id))
+    conn.commit()
+    conn.close()
 
 
 def update_user_body(google_id, sex=None, birth_year=None, height_cm=None):

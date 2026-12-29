@@ -20,6 +20,7 @@ from db import (
     get_fridge_items, get_fridge_id, get_food_log_totals, get_recent_dishes,
     log_meal_to_history, was_weekly_protein_used, mark_weekly_protein_used,
     get_user, get_workout, get_latest_workout,
+    get_recent_chat, get_drinks_range, is_drink,
 )
 
 logger = logging.getLogger("dietician.meal_engine")
@@ -28,13 +29,30 @@ API_URL = "https://api.anthropic.com/v1/messages"
 MODEL = "claude-sonnet-5-5"
 
 
-async def _call_claude(prompt: str, system: str = "", max_tokens: int = 1500) -> str:
+def _as_turns(history, prompt):
+    """Earlier chat messages + the new one as alternating user/assistant turns, starting with user."""
+    turns = []
+    for m in list(history or []) + [{"role": "user", "content": prompt}]:
+        role = "assistant" if m.get("role") == "assistant" else "user"
+        text = (m.get("content") or "").strip()
+        if not text:
+            continue
+        if turns and turns[-1]["role"] == role:
+            turns[-1]["content"] += "\n" + text
+        else:
+            turns.append({"role": role, "content": text})
+    while turns and turns[0]["role"] != "user":
+        turns.pop(0)
+    return turns
+
+
+async def _call_claude(prompt: str, system: str = "", max_tokens: int = 1500, history=None) -> str:
     headers = {
         "Content-Type": "application/json",
         "x-api-key": ANTHROPIC_API_KEY,
         "anthropic-version": "2023-06-01",
     }
-    messages = [{"role": "user", "content": prompt}]
+    messages = _as_turns(history, prompt)
     body = {"model": MODEL, "max_tokens": max_tokens, "messages": messages}
     if system:
         body["system"] = system
@@ -63,6 +81,34 @@ async def _call_claude_vision(image_b64: str, media_type: str, prompt: str, max_
         resp.raise_for_status()
         data = resp.json()
         return data["content"][0]["text"]
+
+
+def week_context(user_id, plan_date):
+    """Plain-text summary of the week for prompts: deficit so far, budgets ahead, events."""
+    try:
+        w = energy.week_summary(user_id, str(plan_date))
+    except Exception:
+        logger.exception("week summary failed for chat prompt")
+        return ""
+    lines = [f"WEEK ({w['week_start']} to {w['week_end']}): goal {w['goal']} cal deficit"
+             + (f" + {w['carried']} carried from last week" if w["carried"] else "")
+             + f". Banked so far: {w['banked']}. Still needed: {w['still_needed']} over {w['days_left']} days."]
+    for x in w["days"]:
+        name = date.fromisoformat(x["date"]).strftime("%a")
+        if x.get("vacation"):
+            lines.append(f"- {name}: vacation")
+        elif "budget" in x:
+            ev = f", planned: {x['event']['label']} (+{x['event']['calories']})" if x.get("event") else ""
+            lines.append(f"- {name}: budget {x['budget']}{ev}")
+        else:
+            lines.append(f"- {name}: ate {x['eaten'] if x['logged'] else 'not logged'}, burned {x['burn']}")
+    return "\n".join(lines)
+
+
+def _morning_after(user_id, plan_date):
+    y = str(plan_date - timedelta(days=1))
+    ev = energy.events_for(user_id, y, y).get(y)
+    return bool(get_drinks_range(user_id, y, y)) or bool(ev and is_drink(ev["label"]))
 
 
 def _day_budget(user_id, plan_date, user):
@@ -108,18 +154,24 @@ async def process_chat_message(user_id: str, message: str, plan_date: Optional[d
     fridge_desc = ", ".join([f"{f['name']}" + (f" ({f['quantity']})" if f.get('quantity') else "") for f in fridge]) if fridge else "empty"
 
     workout_info = f"Workout today: {workout['label']}" if workout else "Rest day"
-    social_info = " (social evening, account for ~2 drinks ~300 cal)" if is_social else ""
+    social_info = ""
+    morning_after = ("\nYESTERDAY HAD DRINKS: favour water, high protein, high fiber and less salt today. "
+                     "There's no real 'cleanse'; a lighter day pays back the week. A 1-3 lb jump on the "
+                     "scale today is water, not fat.") if _morning_after(user_id, plan_date) else ""
 
     system_prompt = f"""You are a personal dietician assistant for {user['name']}.
 
 TODAY'S CALORIE BUDGET: {budget} cal (from the weekly 3,500 cal deficit goal, includes activity), {user['protein_target']}g protein, {user['fiber_target']}g fiber
 CONSUMED SO FAR TODAY: {totals['calories']} cal, {totals['protein']}g protein, {totals['fiber']}g fiber
 REMAINING: ~{remaining_cal} cal, ~{remaining_prot}g protein, ~{remaining_fiber}g fiber
-{workout_info}{social_info}
+{workout_info}{social_info}{morning_after}
+{week_context(user_id, plan_date)}
+GOAL: lose 1 lb a week (3,500 cal weekly deficit) without giving up normal life. Over budget one day is fine: the
+other days of the week make up for it. Today's date: {plan_date.isoformat()} ({plan_date.strftime('%A')}).
 FRIDGE INVENTORY (prioritize these ingredients): {fridge_desc}
 CUISINE PREFERENCE: {CUISINE_PREFERENCE}
 
-You handle TWO types of messages:
+You handle these types of messages:
 
 TYPE 1 - FOOD LOGGING: The user describes what they ate.
 Examples: "had eggs and toast", "protein shake", "2 rotis with dal", "chicken salad for lunch"
@@ -130,6 +182,12 @@ TYPE 2 - MEAL IDEAS: The user asks for food suggestions.
 Examples: "what should I make for dinner?", "lunch ideas", "need a high protein snack", "what can I cook?"
 For these, respond with ONLY this JSON (no other text):
 {{"type": "suggest", "message": "your conversational response with 2-3 meal suggestions, include estimated cal/protein/fiber for each, keep it concise and practical, under 30 min cook time each. When the user specifies servings, scale quantities accordingly. Strongly prefer ingredients currently in the fridge."}}
+
+TYPE 4 - PLANNING AN EVENT: The user mentions plans ahead that mean eating or drinking more on a day.
+Examples: "drinks on Friday", "we're going out for dinner Saturday", "party tomorrow night"
+For these, respond with ONLY this JSON (no other text):
+{{"type": "plan_event", "date": "YYYY-MM-DD", "label": "Drinks", "calories": 600, "message": "short reply saying how the rest of the week adjusts"}}
+calories is the EXTRA above a normal day: ~450 for 2-3 drinks, ~800 for a night out, ~1000 for a restaurant dinner with drinks.
 
 TYPE 3 - GENERAL CHAT: Questions about nutrition, progress, or anything else.
 Examples: "how am I doing today?", "am I getting enough protein?", "what foods are high in fiber?"
@@ -144,7 +202,8 @@ RULES:
 - Keep suggestions under 30 minutes cooking time.
 - Always respond with valid JSON only, no markdown fences, no extra text."""
 
-    raw = await _call_claude(message, system=system_prompt)
+    history = get_recent_chat(user_id, str(plan_date))
+    raw = await _call_claude(message, system=system_prompt, history=history)
     cleaned = raw.replace("```json", "").replace("```", "").strip()
     try:
         return json.loads(cleaned)

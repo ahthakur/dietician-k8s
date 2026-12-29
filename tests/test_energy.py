@@ -122,3 +122,69 @@ def test_profile_route_and_today_include_week(client):
     assert client.put("/api/profile", json={"protein_target": 1, "fiber_target": 1, "height_cm": 20}).status_code == 422
     mcp_day = tools.get_today("alice")
     assert mcp_day["week"]["goal_deficit"] == 3500 and mcp_day["remaining"]["calories"] == mcp_day["targets"]["calories"]
+
+
+# ── Phase 2: planned events, usual events, carryover, morning after ──
+
+def test_planned_event_gets_its_calories_and_other_days_pay_for_it():
+    set_profile()
+    burn = energy.profile("alice", MONDAY)["rest"] + energy.profile("alice", MONDAY)["sedentary"]
+    tools.plan_event("alice", "Drinks", 700, day(4))
+    w = energy.week_summary("alice", MONDAY)
+    budgets = {x["date"]: x["budget"] for x in w["days"]}
+    share = (3500 + 700) / 7
+    assert budgets[MONDAY] == round(burn - share)
+    assert budgets[day(4)] == round(burn - share + 700)
+    assert sum(budgets.values()) == 7 * burn - 3500 + (budgets[day(4)] - round(burn - share + 700))  # totals hold
+    assert w["today"]["event"] is None and w["days"][4]["event"]["label"] == "Drinks"
+
+
+def test_usual_events_and_skipping_one():
+    set_profile()
+    tools.set_usual_events("alice", [{"weekday": 4, "label": "Drinks", "calories": 500},
+                                     {"weekday": 5, "label": "Drinks", "calories": 500}])
+    w = energy.week_summary("alice", MONDAY)
+    assert [x["date"] for x in w["days"] if x.get("event")] == [day(4), day(5)]
+    tools.cancel_event("alice", day(5))                 # "no drinks this Saturday"
+    w = energy.week_summary("alice", MONDAY)
+    assert [x["date"] for x in w["days"] if x.get("event")] == [day(4)]
+    nxt = energy.week_summary("alice", day(7))          # next week: usual events are back
+    assert [x["date"] for x in nxt["days"] if x.get("event")] == [day(11), day(12)]
+    import pytest
+    with pytest.raises(tools.ToolError):
+        tools.set_usual_events("alice", [{"weekday": 9, "label": "x", "calories": 100}])
+    with pytest.raises(tools.ToolError):
+        tools.cancel_event("bob", MONDAY)
+
+
+def test_last_weeks_shortfall_carries_over_capped():
+    set_profile()
+    p = energy.profile("alice", MONDAY)
+    burn = p["rest"] + p["sedentary"]
+    db.add_food_log_entry(day(-3), "alice", "big friday", burn + 300, 50)   # last week: -300 instead of +500
+    w = energy.week_summary("alice", MONDAY)
+    assert w["carried"] == 800 and w["still_needed"] == 4300
+    db.add_food_log_entry(day(-2), "alice", "big saturday", burn + 2000, 50)
+    assert energy.week_summary("alice", MONDAY)["carried"] == energy.CARRY_MAX
+
+
+def test_morning_after_drinks():
+    today = date.fromisoformat(tools.get_user_today("alice"))
+    yesterday = str(today - timedelta(days=1))
+    assert tools.get_today("alice")["morning_after_drinks"] is False
+    db.add_food_log_entry(yesterday, "alice", "kale salad", 300, 10)
+    assert tools.get_today("alice")["morning_after_drinks"] is False
+    db.add_food_log_entry(yesterday, "alice", "2 glasses of wine", 250, 0)
+    assert tools.get_today("alice")["morning_after_drinks"] is True
+
+
+def test_event_routes(client):
+    login(client, "alice")
+    assert client.put(f"/api/events/{day(4)}", json={"label": "Dinner out", "calories": 900}).status_code == 200
+    assert db.get_events_range("alice", day(4), day(4))[day(4)]["calories"] == 900
+    assert client.put(f"/api/events/{day(4)}", json={"label": "", "calories": 900}).status_code == 400
+    assert client.delete(f"/api/events/{day(4)}").status_code == 200
+    assert client.delete(f"/api/events/{day(4)}").status_code == 400
+    r = client.put("/api/usual-events", json={"events": [{"weekday": 4, "label": "Drinks", "calories": 600}]})
+    assert r.json()["usual_events"] == [{"weekday": 4, "label": "Drinks", "calories": 600}]
+    assert client.get("/api/usual-events").json()["usual_events"][0]["label"] == "Drinks"

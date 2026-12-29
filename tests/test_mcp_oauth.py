@@ -193,10 +193,10 @@ def test_rejects_unknown_token_and_wrong_host(client):
     assert r.status_code == 421
 
 
-def test_lists_twelve_tools_with_annotations(client):
+def test_lists_tools_with_annotations(client):
     t = sign_in(client)
     tools = {x["name"]: x for x in mcp(client, t["access_token"], "tools/list").json()["result"]["tools"]}
-    assert len(tools) == 12
+    assert len(tools) == 14
     read_only = {n for n, x in tools.items() if x.get("annotations", {}).get("readOnlyHint")}
     assert read_only == {"get_today", "get_progress", "get_fridge", "search_food_history"}
     destructive = {n for n, x in tools.items() if x.get("annotations", {}).get("destructiveHint")}

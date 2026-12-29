@@ -1,6 +1,6 @@
 """MCP endpoint for the dietician pal (phase 3 of docs/mcp-agent-plan.md).
 
-Exposes the 12 functions in tools.py over Streamable HTTP at /mcp. The caller's
+Exposes the functions in tools.py over Streamable HTTP at /mcp. The caller's
 user_id comes only from the verified bearer token (AccessToken.subject), never from
 tool arguments.
 
@@ -193,6 +193,25 @@ def set_day_type(type: Literal["normal", "rest", "vacation"], date: DateArg = No
     or back to normal. Use when the user says "rest day today", "I'm on vacation", or
     undoes one of those."""
     return _call(tools.set_day_type, date, type)
+
+
+# Planning the week
+
+@mcp.tool(annotations=WRITE)
+def plan_event(label: str, calories: int, date: DateArg = None) -> dict:
+    """Set aside extra calories for a day ahead: drinks, dinner out, a party. `calories`
+    is the EXTRA above a normal day, e.g. ~450 for 2-3 drinks, ~800 for a night out,
+    ~1000 for a restaurant dinner with drinks. The other days left this week get a bit
+    less so the weekly deficit still holds. Use when the user mentions plans ("drinks
+    Friday", "we're going out Saturday"). Replaces that day's event."""
+    return _call(tools.plan_event, label, calories, date)
+
+
+@mcp.tool(annotations=WRITE)
+def cancel_event(date: DateArg = None) -> dict:
+    """Cancel the planned event on a day, including the user's usual weekly one (e.g.
+    "no drinks this Friday"), which frees those calories for the rest of the week."""
+    return _call(tools.cancel_event, date)
 
 
 # Fridge

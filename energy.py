@@ -30,6 +30,7 @@ SEDENTARY_FACTOR = 0.1        # activity assumed (x BMR) on a day with no activi
 FLOORS = {"m": 1500, "f": 1200}
 DEFAULT_FLOOR = 1200
 TYPICAL_WINDOW_DAYS = 14      # recent days averaged to estimate the rest of the week's activity
+CARRY_MAX = 1000              # most of last week's shortfall carried into this week
 
 
 def profile(user_id, ref_day):
@@ -87,24 +88,57 @@ def day_burns(user_id, start, end, prof=None):
     return out
 
 
+def events_for(user_id, start, end):
+    """{date: {"label", "calories"}} of planned extra calories in [start, end].
+
+    An event saved for a date wins over the user's usual weekly events (users.usual_events);
+    one saved with 0 calories cancels the usual event that day.
+    """
+    usual = db.get_usual_events(user_id)
+    saved = db.get_events_range(user_id, start, end)
+    out = {}
+    d, last = date.fromisoformat(start), date.fromisoformat(end)
+    while d <= last:
+        ds = str(d)
+        ev = saved.get(ds)
+        if ev is None:
+            u = next((e for e in usual if e.get("weekday") == d.weekday()), None)
+            ev = {"label": u["label"], "calories": u["calories"], "usual": True} if u else None
+        if ev and ev["calories"] > 0:
+            out[ds] = ev
+        d += timedelta(days=1)
+    return out
+
+
+def _past_deficit(prof, a, eaten):
+    burn = prof["rest"] + (a if a is not None else prof["sedentary"])
+    return burn, (burn - eaten) if eaten is not None else round(WEEKLY_DEFICIT / 7)
+
+
 def week_summary(user_id, day):
     """The week containing `day`, seen from that day: what's banked, what's left, and the
-    day's calorie budget.
+    budgets for that day and the rest of the week.
 
     Earlier days count what was eaten against what was burned; a day with nothing logged
-    counts as on budget, so a missed log neither helps nor hurts. `day` itself and later days
-    use estimated burn (recent typical activity, or today's actual if it's higher already).
-    The day's budget is its burn minus an equal share of the deficit still needed, never
-    below the floor.
+    counts as on budget, so a missed log neither helps nor hurts. `day` and later days use
+    estimated burn (recent typical activity, or the day's actual if already higher).
+
+    The deficit still needed is this week's goal minus what's banked, plus last week's
+    shortfall (capped at CARRY_MAX). It's shared equally across the days left, and planned
+    events (drinks, dinner out) get their extra calories on their own day, paid for by all
+    the days left. No budget goes below the floor.
     """
     d0 = date.fromisoformat(day)
     start = d0 - timedelta(days=d0.weekday())
     end = start + timedelta(days=6)
+    prev_start = start - timedelta(days=7)
     lookback = d0 - timedelta(days=TYPICAL_WINDOW_DAYS)
+    lo = min(prev_start, lookback)
     prof = profile(user_id, str(start))   # one profile for the whole week (age ticks over on Jan 1)
-    acts, wks = _ranges(user_id, str(min(start, lookback)), str(end))
-    food = db.get_food_totals_range(user_id, str(start), str(end))
-    vacation = db.get_vacation_range(user_id, str(start), str(end))
+    acts, wks = _ranges(user_id, str(lo), str(end))
+    food = db.get_food_totals_range(user_id, str(prev_start), str(end))
+    vacation = db.get_vacation_range(user_id, str(prev_start), str(end))
+    events = events_for(user_id, str(start), str(end))
 
     def activity(ds):
         return counted_activity(prof, acts.get(ds), wks.get(ds))
@@ -112,7 +146,16 @@ def week_summary(user_id, day):
     recent = [a for a in (activity(str(d0 - timedelta(days=i))) for i in range(1, TYPICAL_WINDOW_DAYS + 1))
               if a is not None]
     typical = round(sum(recent) / len(recent)) if recent else prof["sedentary"]
-    daily_share = WEEKLY_DEFICIT / 7
+
+    # Last week's shortfall against its own goal (its own carry isn't compounded).
+    prev_banked, prev_days = 0, 0
+    for i in range(7):
+        ds = str(prev_start + timedelta(days=i))
+        if ds in vacation:
+            continue
+        prev_days += 1
+        prev_banked += _past_deficit(prof, activity(ds), food[ds]["calories"] if ds in food else None)[1]
+    carry = min(CARRY_MAX, max(0, round(WEEKLY_DEFICIT * prev_days / 7 - prev_banked)))
 
     days, banked, active_days, ahead = [], 0, 0, []
     for i in range(7):
@@ -125,30 +168,37 @@ def week_summary(user_id, day):
         a = activity(ds)
         eaten = food[ds]["calories"] if ds in food else None
         if cur < d0:
-            burn = prof["rest"] + (a if a is not None else prof["sedentary"])
-            deficit = (burn - eaten) if eaten is not None else round(daily_share)
+            burn, deficit = _past_deficit(prof, a, eaten)
             banked += deficit
-            days.append({"date": ds, "burn": burn, "eaten": eaten, "deficit": deficit, "logged": eaten is not None})
+            days.append({"date": ds, "burn": burn, "eaten": eaten, "deficit": deficit, "logged": eaten is not None,
+                         "event": events.get(ds)})
         else:
             est = prof["rest"] + (max(a or 0, typical) if cur == d0 else typical)
             ahead.append(ds)
-            days.append({"date": ds, "burn_estimate": est, "eaten": eaten if cur == d0 else None})
+            days.append({"date": ds, "burn_estimate": est, "eaten": eaten if cur == d0 else None,
+                         "event": events.get(ds)})
 
     goal = round(WEEKLY_DEFICIT * active_days / 7)
-    still_needed = goal - banked
+    still_needed = goal + carry - banked
+    extra = sum(events[ds]["calories"] for ds in ahead if ds in events)
+    share = (still_needed + extra) / max(len(ahead), 1)
+    for x in days:
+        if x["date"] in ahead:
+            raw = x["burn_estimate"] - share + (events[x["date"]]["calories"] if x["date"] in events else 0)
+            x["budget"] = max(prof["floor"], round(raw))
+            x["floor_applied"] = x["budget"] > round(raw)
     result = {
         "week_start": str(start), "week_end": str(end),
-        "goal": goal, "banked": round(banked), "still_needed": round(still_needed),
+        "goal": goal, "carried": carry, "banked": round(banked), "still_needed": round(still_needed),
         "days_left": len(ahead), "typical_activity": typical,
         "profile_complete": prof["complete"], "rest_burn": prof["rest"], "floor": prof["floor"],
+        "burn_adjust": prof.get("adjust", 1.0),
         "days": days, "today": None,
     }
     if day in vacation:
         return result
     a = activity(day)
     today = next(x for x in days if x["date"] == day)
-    raw = today["burn_estimate"] - still_needed / max(len(ahead), 1)
-    budget = max(prof["floor"], round(raw))
     eaten = today["eaten"] or 0
     act = acts.get(day) or {}
     result["today"] = {
@@ -157,9 +207,10 @@ def week_summary(user_id, day):
         "activity": a or 0,
         "active_energy": act.get("active_energy", 0),
         "steps": act.get("steps", 0),
-        "budget": budget,
+        "budget": today["budget"],
         "eaten": eaten,
-        "remaining": budget - eaten,
-        "floor_applied": budget > round(raw),
+        "remaining": today["budget"] - eaten,
+        "floor_applied": today["floor_applied"],
+        "event": today["event"],
     }
     return result

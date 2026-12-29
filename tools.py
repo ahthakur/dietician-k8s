@@ -99,6 +99,10 @@ def compute_day(user_id, day):
     workout = _resolve_workout(user_id, day)
     week = energy.week_summary(user_id, day)
     wt = week["today"]
+    yesterday = str(date.fromisoformat(day) - timedelta(days=1))
+    y_event = energy.events_for(user_id, yesterday, yesterday).get(yesterday)
+    after_drinks = bool(db.get_drinks_range(user_id, yesterday, yesterday)) or bool(
+        y_event and db.is_drink(y_event["label"]))
     budget = wt["budget"] if wt else targets["calories_max"]
     return {
         "date": day,
@@ -117,6 +121,7 @@ def compute_day(user_id, day):
             "fiber": targets["fiber_target"],
         },
         "week": week,
+        "morning_after": after_drinks,
         "weight": db.get_weight(user_id, day),
         "latest_weight": db.get_latest_weight(user_id),
     }
@@ -177,6 +182,7 @@ def _day_summary(user_id, day):
                      "time_logged": e["time_logged"]} for e in d["entries"]],
         "workout": d["workout"],
         "week": _week_brief(d["week"]),
+        "morning_after_drinks": d["morning_after"],
         "weight": d["weight"],
         "latest_weight": d["latest_weight"],
     }
@@ -185,8 +191,11 @@ def _day_summary(user_id, day):
 def _week_brief(w):
     t = w["today"] or {}
     return {
-        "goal_deficit": w["goal"], "banked_deficit": w["banked"], "still_needed": w["still_needed"],
+        "goal_deficit": w["goal"], "carried_from_last_week": w["carried"], "banked_deficit": w["banked"],
+        "still_needed": w["still_needed"],
         "days_left": w["days_left"], "week": f"{w['week_start']} to {w['week_end']}",
+        "budgets_ahead": [{"date": x["date"], "budget": x["budget"], "event": x.get("event")}
+                          for x in w["days"] if "budget" in x],
         "burn_estimate": t.get("burn_estimate"), "activity_calories": t.get("activity"),
         "steps": t.get("steps"), "floor_applied": t.get("floor_applied", False),
         "profile_complete": w["profile_complete"],
@@ -351,6 +360,55 @@ def set_day_type(user_id, date, type):
             # Undo a rest day; fall back to the usual workout resolution.
             db.delete_workout(user_id, day)
     return {"day": _day_summary(user_id, day)}
+
+
+# ── Planned events ───────────────────────────────
+
+MAX_EVENT_CALORIES = 3000
+
+
+def plan_event(user_id, label, calories, date=None):
+    """Set aside extra calories on a day (drinks, dinner out). Replaces that day's event."""
+    day = _resolve_date(user_id, date)
+    label = (label or "").strip()[:60]
+    if not label:
+        raise ToolError("label is required, e.g. 'Drinks' or 'Dinner out'.")
+    cal = _num(calories, "calories", MAX_EVENT_CALORIES)
+    if cal <= 0:
+        raise ToolError("calories must be more than 0; use cancel_event to skip a day.")
+    db.set_event(user_id, day, label, cal)
+    return {"day": _day_summary(user_id, day)}
+
+
+def cancel_event(user_id, date=None):
+    """Remove a planned event, including the user's usual one for that weekday."""
+    day = _resolve_date(user_id, date)
+    usual = any(e.get("weekday") == datetime.fromisoformat(day).weekday() for e in db.get_usual_events(user_id))
+    if usual:
+        db.set_event(user_id, day, "Skipped", 0)
+    elif not db.delete_event(user_id, day):
+        raise ToolError(f"No event planned on {day}.")
+    return {"day": _day_summary(user_id, day)}
+
+
+def set_usual_events(user_id, events):
+    """Replace the user's usual weekly events: [{"weekday": 0-6 (Mon=0), "label", "calories"}]."""
+    clean, seen = [], set()
+    for e in events or []:
+        try:
+            wd = int(e.get("weekday"))
+        except (TypeError, ValueError):
+            raise ToolError("weekday must be 0 (Monday) to 6 (Sunday).")
+        if not 0 <= wd <= 6 or wd in seen:
+            raise ToolError("weekday must be 0 (Monday) to 6 (Sunday), once each.")
+        label = (e.get("label") or "").strip()[:60]
+        cal = _num(e.get("calories"), "calories", MAX_EVENT_CALORIES)
+        if not label or cal <= 0:
+            raise ToolError("each usual event needs a label and calories above 0.")
+        seen.add(wd)
+        clean.append({"weekday": wd, "label": label, "calories": cal})
+    db.set_usual_events(user_id, sorted(clean, key=lambda e: e["weekday"]))
+    return {"usual_events": db.get_usual_events(user_id)}
 
 
 # ── Fridge ───────────────────────────────────────

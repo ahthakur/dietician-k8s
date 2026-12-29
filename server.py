@@ -26,6 +26,7 @@ import mcp_server
 from config import HOST, PORT, ANTHROPIC_API_KEY, WORKOUTS, SOCIAL_DAYS, SESSION_SECRET, SYNC_TOKEN
 from auth import login as auth_login, callback as auth_callback, me as auth_me, logout as auth_logout, require_auth
 from db import get_user, update_user_targets, update_user_timezone, update_user_body, upsert_activity
+from db import get_usual_events as db_get_usual_events
 from db import (get_workout, get_latest_workout, set_workout, delete_workout,
     get_workouts_range, get_drinks_range, set_vacation, unset_vacation,
     is_vacation, get_vacation_range)
@@ -244,6 +245,14 @@ async def chat(req: ChatRequest, request: Request):
                 "fiber": fib,
                 "message": f"Logged: {desc} ({cal} cal, {prot}g protein, {fib}g fiber)",
             }
+        elif result.get("type") == "plan_event":
+            try:
+                tools.plan_event(user_id, result.get("label", ""), result.get("calories", 0), result.get("date"))
+                msg = result.get("message") or f"Planned {result.get('label')} on {result.get('date')}."
+            except tools.ToolError as e:
+                msg = f"I couldn't plan that: {e}"
+            save_chat_message(user_id, "assistant", msg, log_date)
+            return {"type": "plan_event", "message": msg, "date": result.get("date")}
         elif result.get("type") == "suggest":
             msg = result.get("message", "")
             save_chat_message(user_id, "assistant", msg, log_date)
@@ -280,6 +289,46 @@ async def get_today(request: Request, client_date: Optional[str] = None):
             update_user_timezone(user_id, tz_name)
 
     return tools.compute_day(user_id, today)
+
+
+# ── Planned events ──────────────────────────────
+
+class EventRequest(BaseModel):
+    label: str
+    calories: int
+
+class UsualEventsRequest(BaseModel):
+    events: list
+
+
+def _tool(fn, *args):
+    try:
+        return fn(*args)
+    except tools.ToolError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.put("/api/events/{event_date}")
+async def put_event(event_date: str, req: EventRequest, request: Request):
+    user_id = require_auth(request)
+    _tool(tools.plan_event, user_id, req.label, req.calories, event_date)
+    return {"status": "saved"}
+
+@app.delete("/api/events/{event_date}")
+async def remove_event(event_date: str, request: Request):
+    user_id = require_auth(request)
+    _tool(tools.cancel_event, user_id, event_date)
+    return {"status": "cancelled"}
+
+@app.get("/api/usual-events")
+async def get_usual_events_route(request: Request):
+    user_id = require_auth(request)
+    return {"usual_events": db_get_usual_events(user_id)}
+
+@app.put("/api/usual-events")
+async def put_usual_events(req: UsualEventsRequest, request: Request):
+    user_id = require_auth(request)
+    return _tool(tools.set_usual_events, user_id, req.events)
 
 
 # ── Vacation ───────────────────────────────────
