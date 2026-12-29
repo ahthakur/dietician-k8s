@@ -265,6 +265,8 @@ def init_db():
         "ALTER TABLE users ADD COLUMN height_cm REAL DEFAULT 0",
         "ALTER TABLE users ADD COLUMN usual_events TEXT DEFAULT '[]'",
         "ALTER TABLE users ADD COLUMN plan_prefs TEXT DEFAULT '{}'",
+        "ALTER TABLE recipes ADD COLUMN cook_minutes INTEGER DEFAULT 0",
+        "ALTER TABLE recipes ADD COLUMN estimated INTEGER DEFAULT 0",
     ]:
         try:
             conn.execute(col_sql)
@@ -764,7 +766,7 @@ def set_usual_events(user_id, events):
 
 _RECIPE_JSON = ("ingredients", "steps", "tags")
 _RECIPE_FIELDS = ("title", "source", "servings", "ingredients", "steps", "tags", "calories", "protein",
-                  "fiber", "cooked_weight_g", "notes")
+                  "fiber", "cooked_weight_g", "notes", "cook_minutes", "estimated")
 
 
 def _recipe_row(r):

@@ -120,6 +120,7 @@ class RecipeInput(BaseModel):
     steps: list[str] = []
     tags: list[str] = Field([], description="From: " + ", ".join(recipes.TAGS))
     notes: str = ""
+    cook_minutes: int = Field(0, ge=0, le=600, description="Total time to make, oven time included.")
 
 
 # Reading data

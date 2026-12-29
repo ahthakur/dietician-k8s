@@ -96,6 +96,9 @@ def clean_recipe(draft):
         "fiber": round(totals["fiber"], 1),
         "cooked_weight_g": _f(draft.get("cooked_weight_g"), 0, 30000, "cooked_weight_g"),
         "notes": (draft.get("notes") or "").strip()[:1000],
+        "cook_minutes": round(_f(draft.get("cook_minutes"), 0, 600, "cook_minutes")),
+        # Amounts guessed by Claude because the source gave none: not planned until confirmed or fixed.
+        "estimated": 1 if draft.get("estimated") else 0,
     }
 
 
@@ -158,7 +161,8 @@ def household_portions(user_id, r, meal="dinner", day=None):
 
 def _public(r, user_id=None, meal=None):
     out = {k: r[k] for k in ("id", "title", "source", "servings", "ingredients", "steps", "tags", "calories",
-                             "protein", "fiber", "cooked_weight_g", "notes")}
+                             "protein", "fiber", "cooked_weight_g", "notes", "cook_minutes")}
+    out["estimated"] = bool(r.get("estimated"))
     out["per_serving"] = per_serving(r)
     if user_id:
         out["portions"] = household_portions(user_id, r, meal or _default_meal(r))
@@ -178,8 +182,19 @@ def list_recipes(user_id, query=None, tag=None):
         rs = [r for r in rs if q in r["title"].lower() or any(q in i["name"].lower() for i in r["ingredients"])]
     if tag:
         rs = [r for r in rs if tag in r["tags"]]
-    return {"recipes": [{"id": r["id"], "title": r["title"], "tags": r["tags"], "servings": r["servings"],
-                         "per_serving": per_serving(r), "weighed": bool(r["cooked_weight_g"])} for r in rs]}
+    return {"recipes": [summary(r) for r in rs]}
+
+
+def summary(r):
+    return {"id": r["id"], "title": r["title"], "tags": r["tags"], "servings": r["servings"],
+            "per_serving": per_serving(r), "weighed": bool(r["cooked_weight_g"]),
+            "cook_minutes": r.get("cook_minutes") or 0, "estimated": bool(r.get("estimated")),
+            "source": r.get("source") or ""}
+
+
+def is_batch(r):
+    """Made ahead on the cook day and eaten as leftovers (0 minutes on the day)."""
+    return any(t in r["tags"] for t in ("bake", "batch", "sheet-pan"))
 
 
 def get_recipe(user_id, recipe_id, meal=None):
@@ -326,3 +341,128 @@ def _find_recipe_ld(data):
         if "@graph" in data:
             return _find_recipe_ld(data["@graph"])
     return None
+
+
+# ── Importing many recipes ──────────────────────
+
+def _existing(user_id):
+    """Titles and source links already in the library, to skip duplicates."""
+    rs = db.list_recipes(_household(user_id))
+    titles = {_norm_title(r["title"]): r for r in rs}
+    links = {u: r for r in rs for u in re.findall(r"https?://\S+", r.get("source") or "")}
+    return titles, links
+
+
+def _norm_title(t):
+    return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
+
+
+def _save_draft(user_id, draft, source_url, seen):
+    """Save one extracted draft unless it's already in the library. Returns a result row."""
+    if source_url and source_url not in (draft.get("source") or ""):
+        draft["source"] = ((draft.get("source") or "").strip() + " · " + source_url).strip(" ·")
+    key = _norm_title(draft.get("title"))
+    if key in seen:
+        r = seen[key]
+        return {"status": "exists", "title": r["title"], "id": r["id"]}
+    try:
+        fields = clean_recipe(draft)
+    except ToolError as e:
+        return {"status": "failed", "title": draft.get("title") or "", "error": str(e)}
+    rid = db.add_recipe(_household(user_id), user_id, **fields)
+    r = db.get_recipe(_household(user_id), rid)
+    seen[key] = r
+    return {"status": "estimated" if fields["estimated"] else "saved", "title": r["title"], "id": rid,
+            "recipe": summary(r)}
+
+
+async def import_and_save(user_id, url=None, text=None):
+    """Import every recipe in a link or a pasted text straight into the library.
+    Returns {"results": [{"status": saved|estimated|exists|failed, "title", "id"?, "error"?}]}."""
+    import asyncio
+    import meal_engine
+    titles, links = _existing(user_id)
+    if url:
+        url = url.strip()
+        if url in links:
+            r = links[url]
+            return {"results": [{"status": "exists", "title": r["title"], "id": r["id"]}]}
+        text = await asyncio.to_thread(fetch_page_text, url)
+    if not (text or "").strip():
+        raise ToolError("Paste recipe text or a link.")
+    out = await meal_engine.extract_recipes(text=text)
+    if not out["recipes"]:
+        raise ToolError(out.get("error") or "Couldn't find a recipe there.")
+    return {"results": [_save_draft(user_id, d, url, titles) for d in out["recipes"]]}
+
+
+# Cookbook PDFs are read in the background; the page polls the job.
+JOBS = {}
+PDF_CHUNK_CHARS = 9000
+MAX_PDF_PAGES = 400
+
+
+def _pdf_chunks(pdf_bytes):
+    """Page text grouped into chunks; each chunk repeats the previous chunk's last page so a
+    recipe split across the boundary is complete in one of them (duplicates are skipped by title)."""
+    import io
+    from pypdf import PdfReader
+    try:
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        pages = [(p.extract_text() or "") for p in reader.pages[:MAX_PDF_PAGES]]
+    except Exception:
+        raise ToolError("Couldn't open that PDF.")
+    if sum(len(p.strip()) for p in pages) < 200:
+        raise ToolError("That PDF has no readable text (it may be scanned images). Use screenshots instead.")
+    chunks, cur, size = [], [], 0
+    for page in pages:
+        if cur and size + len(page) > PDF_CHUNK_CHARS:
+            chunks.append("\n\n".join(cur))
+            cur, size = [cur[-1]], len(cur[-1])
+        cur.append(page)
+        size += len(page)
+    if cur:
+        chunks.append("\n\n".join(cur))
+    return chunks
+
+
+def start_pdf_import(user_id, pdf_bytes, name=""):
+    """Start reading a cookbook PDF. Returns the job id to poll with pdf_job()."""
+    import asyncio
+    import secrets
+    chunks = _pdf_chunks(pdf_bytes)
+    job_id = secrets.token_urlsafe(8)
+    JOBS[job_id] = {"user_id": user_id, "name": name[:100], "total": len(chunks), "done": 0,
+                    "results": [], "status": "running"}
+    asyncio.get_running_loop().create_task(_run_pdf(job_id, chunks))
+    return pdf_job(user_id, job_id)
+
+
+async def _run_pdf(job_id, chunks):
+    import asyncio
+    import meal_engine
+    job = JOBS[job_id]
+    titles, _ = _existing(job["user_id"])
+    source = job["name"] or "cookbook PDF"
+    sem = asyncio.Semaphore(3)
+
+    async def one(chunk):
+        async with sem:
+            try:
+                out = await meal_engine.extract_recipes(text=chunk)
+                for d in out["recipes"]:
+                    d["source"] = d.get("source") or source
+                    job["results"].append(_save_draft(job["user_id"], d, None, titles))
+            except Exception as e:
+                job["results"].append({"status": "failed", "title": "", "error": str(e)[:200]})
+            job["done"] += 1
+
+    await asyncio.gather(*(one(c) for c in chunks))
+    job["status"] = "done"
+
+
+def pdf_job(user_id, job_id):
+    job = JOBS.get(job_id)
+    if not job or job["user_id"] != user_id:
+        raise ToolError("No recipe import with that id.")
+    return {"id": job_id, **{k: job[k] for k in ("name", "total", "done", "status", "results")}}

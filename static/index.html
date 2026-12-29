@@ -252,6 +252,22 @@ body{font-family:'DM Sans',sans-serif;background:rgb(var(--bg));color:#fff;min-h
 .note-card{padding:14px 16px;border-radius:var(--radius-sm);background:rgba(56,189,248,0.07);border:1px solid rgba(56,189,248,0.2);font-size:13px;line-height:1.55;color:rgba(255,255,255,0.78);margin-bottom:12px}
 .card{padding:16px;border-radius:var(--radius);background:linear-gradient(145deg,rgba(255,255,255,0.05) 0%,rgba(255,255,255,0.02) 100%);border:1px solid rgba(255,255,255,0.07);margin-bottom:12px}
 .sec-title{font-size:11px;font-weight:700;color:rgba(255,255,255,0.45);text-transform:uppercase;letter-spacing:0.08em;margin:22px 0 10px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.pi{border-radius:var(--radius-sm);background:rgba(255,255,255,0.035);border:1px solid rgba(255,255,255,0.07);margin-bottom:8px;overflow:hidden;transition:border-color 200ms}
+.pi.open{border-color:rgba(74,222,128,0.35);background:rgba(255,255,255,0.05)}
+.pi.pdone .row-title{color:rgba(255,255,255,0.55)}
+.pi-head{display:flex;align-items:center;gap:12px;padding:13px 14px;cursor:pointer}
+.pi-icon{width:34px;height:34px;border-radius:10px;background:rgba(255,255,255,0.06);display:flex;align-items:center;justify-content:center;font-size:17px;flex-shrink:0}
+.pi-label{font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:rgba(255,255,255,0.42);margin-bottom:2px}
+.pi-right{font-size:13px;font-weight:700;color:rgba(255,255,255,0.8);text-align:right;white-space:nowrap}
+.pi-body{padding:0 14px 14px 60px;font-size:13px;color:rgba(255,255,255,0.7);line-height:1.55}
+.pi-big{font-size:15px;font-weight:700;color:#fff;margin-bottom:2px}
+.pi-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.opt{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid rgba(255,255,255,0.06)}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:0.03em;background:rgba(251,191,36,0.14);color:#FBBF24;margin-left:6px;vertical-align:middle}
+.sug-card{display:block;margin-top:8px;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.08);cursor:pointer}
+.sug-card b{display:block;font-size:13px;color:#fff}.sug-card span{font-size:12px;color:rgba(255,255,255,0.55)}
+.imp-row{display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid rgba(255,255,255,0.06);font-size:13px}
+.imp-row:first-child{border-top:0}
 .row{display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:var(--radius-sm);background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);margin-bottom:6px}
 .row-main{flex:1;min-width:0}.row-title{font-size:14px;font-weight:600;color:rgba(255,255,255,0.88)}.row-sub{font-size:12px;color:rgba(255,255,255,0.45);margin-top:2px;line-height:1.45}
 .tap{cursor:pointer}
@@ -340,7 +356,9 @@ return [now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.ge
 
 let currentUser = null;
 let S={tab:"home",today:null,fridge:[],fridgeShare:null,chatMsgs:[],sending:false,analysisData:null,analysisDays:7,logDate:null,meals:null,mealsLoading:false,cookMode:null,
-plan:null,planDay:null,planLoading:false,recipes:null,recipeTag:"all",importing:false,draft:null,recipeView:null};
+plan:null,planDay:null,planLoading:false,recipes:null,recipeTag:"all",importing:false,draft:null,recipeView:null,
+day:null,open:null,opts:{},importLog:null,pdfJob:null};
+const MEAL_ICON={morning:'☕',breakfast:'🍳',after_workout:'💪',lunch:'🥗',afternoon:'🍵',snack:'🍎',dinner:'🍲',evening:'🌙'};
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DAYS=["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
 
@@ -422,7 +440,9 @@ const viewDate = S.logDate || getLocalDate();
 S.today=await api(`/api/today?client_date=${viewDate}`);
 S.today._viewEntries = S.today.entries;
 S.today._viewTotals = S.today.totals;
-render()}catch(e){}}
+render()}catch(e){}
+loadDay()}
+async function loadDay(){const d=S.logDate||getLocalDate();try{const r=await api(`/api/day?date=${d}`);if((S.logDate||getLocalDate())===d){S.day=r;S.opts={};render()}}catch(e){}}
 
 function changeLogDate(offset){
 const current = S.logDate || getLocalDate();
@@ -430,8 +450,9 @@ const d = new Date(current+'T12:00:00');
 d.setDate(d.getDate()+offset);
 const today = getLocalDate();
 const newDate = [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
-if(newDate > today) return;
-S.logDate = newDate;
+const max=new Date(today+'T12:00:00');max.setDate(max.getDate()+7);
+if(newDate > [max.getFullYear(),String(max.getMonth()+1).padStart(2,'0'),String(max.getDate()).padStart(2,'0')].join('-')) return;
+S.logDate = newDate===today?null:newDate;S.open=null;
 loadToday();loadPlan()}
 async function loadFridge(){try{const d=await api("/api/fridge");S.fridge=d.items||[]}catch(e){}
 try{const sh=await api("/api/fridge/share");S.fridgeShare=sh}catch(e){S.fridgeShare={shared:false}}
@@ -487,7 +508,7 @@ h+=`<div class="hero">
 <div class="hero-num" style="color:${left>=0?'#fff':'#F87171'}">${fmtN(Math.abs(left))}</div>
 <div class="hero-lbl">${left>=0?'calories left':'calories over'}${isToday?' today':''} · ${fmtN(t.calories)} of ${fmtN(budget)}</div>
 <div class="hero-bars">${miniBar('Protein',t.protein,tg.protein,'#4ADE80','g')}${miniBar('Fiber',t.fiber,tg.fiber,'#FBBF24','g')}</div>
-${wt&&wt.event?`<div class="chip" style="margin-top:14px;cursor:default">🍷 ${esc(wt.event.label)} · +${fmtN(wt.event.calories)} set aside</div>`:''}
+<div class="chip-row" style="margin-top:14px">${S.day&&S.day.date===viewDate&&S.day.library_size?`<span class="chip" style="cursor:default">🍳 ${S.day.bake_day?'Bake day':`${S.day.cook_minutes} / ${S.day.cook_cap} min cooking`}</span>`:''}${wt&&wt.event?`<span class="chip" style="cursor:default">🍷 ${esc(wt.event.label)} · +${fmtN(wt.event.calories)} set aside</span>`:''}</div>
 </div>`;
 
 // The week in one line
@@ -502,7 +523,7 @@ const light=(S.recipes||[]).filter(r=>r.tags.some(x=>['light','high-protein','hi
 h+=`<div class="note-card">💧 <b>Morning after drinks.</b> Start with water, then go for protein and fiber and easy on salt. A lighter day pays the week back. If the scale is up 1–3 lb today, that's water, not fat.
 ${light.length?`<div class="chip-row" style="margin-top:10px">${light.map(r=>`<button class="chip" onclick="openRecipe(${r.id})">${esc(r.title)}</button>`).join('')}</div>`:''}</div>`}
 
-h+=renderUpNext(viewDate);
+h+=renderDayPlan(viewDate);
 
 // Chat
 h+=`<div class="sec-title">Chat</div><div class="chat-area">`;
@@ -511,7 +532,7 @@ h+=`<div class="chat-messages" id="chatMsgs">`;
 S.chatMsgs.forEach((m,idx)=>{
 if(m.role==="user")h+=`<div class="chat-bubble chat-user">${fmtChat(m.content)}</div>`;
 else if(m.type==="log")h+=`<div class="chat-bubble chat-log">✅ ${fmtChat(m.content)}</div>`;
-else if(m.type==="suggest")h+=`<div class="chat-bubble chat-bot">${fmtChat(m.content)}<div style="margin-top:10px;border-top:1px solid rgba(255,255,255,0.08);padding-top:8px"><button class="qa-btn" style="font-size:12px;padding:6px 12px" onclick="moreSuggestions(${idx})">🔄 More ideas</button></div></div>`;
+else if(m.type==="suggest")h+=`<div class="chat-bubble chat-bot">${fmtChat(m.content)}${(m.recipes||[]).map(c=>`<div class="sug-card" onclick="openRecipe(${c.id})"><b>${esc(c.title)}</b><span>${c.portion?portionText(c.portion):fmtN(c.per_serving.calories)+' cal/serving'}${c.cook_minutes?` · ⏱ ${c.cook_minutes} min`:''}</span></div>`).join('')}<div style="margin-top:10px;border-top:1px solid rgba(255,255,255,0.08);padding-top:8px"><button class="qa-btn" style="font-size:12px;padding:6px 12px" onclick="moreSuggestions(${idx})">🔄 More ideas</button></div></div>`;
 else h+=`<div class="chat-bubble chat-bot">${fmtChat(m.content)}</div>`;
 });
 h+=`</div>`}
@@ -534,12 +555,55 @@ else h+=`<div class="workout-bar wb-none" onclick="showWorkoutModal()" style="cu
 h+=renderTimeline(T._viewEntries||T.entries,true);
 return h}
 
-function renderUpNext(day){
-const d=S.plan?.plan?.days?.find(x=>x.date===day);if(!d)return'';
-const rows=Object.entries(d.meals).map(([m,sl])=>{if(!sl)return'';
-return `<div class="row"><div class="row-main tap" onclick="openRecipe(${sl.recipe_id})"><div class="row-sub" style="text-transform:capitalize;margin:0 0 2px">${m}</div><div class="row-title">${esc(sl.title)}</div>${sl.my_portion?`<div class="row-sub">Your portion: ${portionText(sl.my_portion)}</div>`:''}</div>
-${sl.logged?'<span style="color:#4ADE80;font-size:13px;font-weight:600">✓ Logged</span>':`<button class="btn btn-green btn-sm" onclick="logPlanned('${day}','${m}')">Log</button>`}</div>`}).join('');
-return rows?`<div class="sec-title">From your meal plan</div>${rows}`:''}
+function dayName(d){return new Date(d+'T12:00:00').toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric'})}
+function renderDayPlan(day){
+const today=getLocalDate();
+let h=`<div class="sec-title" id="dayPlan"><span>${day===today?"Today's plan":esc(dayName(day))}</span><span style="display:flex;gap:6px"><button class="chip" onclick="changeLogDate(-1)">‹</button>${day!==today?`<button class="chip" onclick="S.logDate=null;S.open=null;loadToday();loadPlan()">Today</button>`:''}<button class="chip" onclick="changeLogDate(1)">›</button></span></div>`;
+const D=S.day;
+if(!D||D.date!==day)return h+`<div class="card row-sub">Loading…</div>`;
+if(!D.library_size)h+=`<div class="note-card">📖 <b>Add your recipes to get a plan.</b> Paste Adam Hoad recipe links (as many as you like) in Recipes. Meals here are then picked from them, with your portion worked out.<div style="margin-top:10px"><button class="btn btn-green btn-sm" onclick="setTab('recipes')">Add recipes</button></div></div>`;
+D.items.forEach((it,i)=>{h+=renderPlanItem(it,i,day)});
+if(D.library_size&&!D.has_plan)h+=`<div class="row-sub" style="margin:4px 2px 0">Tap a meal to pick one of your recipes, or <span style="color:#4ADE80;cursor:pointer" onclick="setTab('week')">plan the whole week</span>.</div>`;
+if(!D.items.some(x=>x.kind==='routine'))h+=`<div class="row-sub" style="margin:6px 2px 0">Have chai or a shake most days? <span style="color:#4ADE80;cursor:pointer" onclick="showRoutine()">Add your daily routine</span>.</div>`;
+return h}
+
+function renderPlanItem(it,i,day){
+const open=S.open===it.key,today=getLocalDate();
+const icon=MEAL_ICON[it.kind==='routine'?it.when:it.meal]||'🍽️';
+let title,right;
+if(it.kind==='routine'){title=esc(it.name);right=it.logged?'<span style="color:#4ADE80">✓</span>':it.skipped?'<span class="row-sub">Skipped</span>':`${fmtN(it.calories)} cal`}
+else if(it.recipe){title=esc(it.recipe.title);right=it.logged?'<span style="color:#4ADE80">✓</span>':`${fmtN(it.portion.calories)} cal`}
+else{title='<span style="color:rgba(255,255,255,0.45)">Nothing planned</span>';right=it.logged?'<span style="color:#4ADE80">✓</span>':'<span class="row-sub">Pick ›</span>'}
+let h=`<div class="pi ${open?'open':''} ${it.logged||it.skipped?'pdone':''}"><div class="pi-head" onclick="toggleItem(${i})"><div class="pi-icon">${icon}</div><div class="row-main"><div class="pi-label">${esc(it.label)}</div><div class="row-title">${title}</div></div><div class="pi-right">${right}</div></div>`;
+if(!open)return h+`</div>`;
+h+=`<div class="pi-body">`;
+if(it.kind==='routine'){
+h+=`<div>${fmtN(it.calories)} cal · ${it.protein} g protein</div><div class="pi-actions">`;
+if(it.logged)h+=`<span style="color:#4ADE80;font-weight:600">Logged</span>`;
+else if(it.skipped)h+=`<button class="btn btn-g btn-sm" onclick="routineAction(${i},'unskip')">Undo skip</button>`;
+else h+=`<button class="btn btn-green btn-sm" onclick="routineAction(${i},'log')">Log it</button><button class="btn btn-g btn-sm" onclick="routineAction(${i},'skip')">Not today</button>`;
+return h+`</div></div></div>`}
+if(it.recipe){const p=it.portion,r=it.recipe;
+h+=`<div class="pi-big">Your portion: ${portionText(p)}</div><div>${p.protein} g protein · ${p.fiber} g fiber</div>`;
+h+=`<div>⏱ ${r.batch?'From the batch bake · 0 min today':(r.cook_minutes?`${r.cook_minutes} min, cooked fresh`:'Cooking time not set')}</div>`;
+it.others.forEach(o=>{h+=`<div class="row-sub">${esc(o.name)}: ${portionText(o)}</div>`});
+h+=`<div class="pi-actions">`;
+if(it.logged)h+=`<span style="color:#4ADE80;font-weight:600">Logged</span>`;else if(day<=today)h+=`<button class="btn btn-green btn-sm" onclick="logPlanned('${day}','${it.meal}')">Log my portion</button>`;
+h+=`<button class="btn btn-g btn-sm" onclick="openRecipe(${r.id})">Recipe</button>${it.logged?'':`<button class="btn btn-g btn-sm" onclick="useOption('${day}','${it.meal}',null)">Eating out</button>`}</div>`}
+else h+=`<div>About ${fmtN(it.target)} cal for this meal.</div>`;
+if(!it.logged){const o=S.opts[day+':'+it.meal];
+h+=`<div class="lbl" style="margin:14px 0 2px">${it.recipe?'Or swap for':'Pick from your recipes'}</div>`;
+if(!o)h+=`<div class="row-sub">Loading…</div>`;
+else if(!o.options.length)h+=`<div class="row-sub">${S.day.usable_recipes?`No other recipes fit this meal${o.cook_room!==null?` and the ${o.cook_room} min of cooking left today`:''}.`:'Add recipes in the Recipes tab first.'}</div>`;
+else o.options.forEach(x=>{h+=`<div class="opt"><div class="row-main tap" onclick="openRecipe(${x.id})"><div class="row-title" style="font-size:13px">${esc(x.title)}</div><div class="row-sub">${portionText(x.portion)} · ⏱ ${x.minutes_today} min today</div></div><button class="chip" onclick="useOption('${day}','${it.meal}',${x.id})">Use</button></div>`})}
+return h+`</div></div>`}
+
+async function toggleItem(i){const it=S.day.items[i];S.open=S.open===it.key?null:it.key;render();
+if(S.open&&it.kind==='meal'&&!it.logged){const day=S.day.date,k=day+':'+it.meal;if(S.opts[k])return;
+try{S.opts[k]=await apiJ(`/api/day/options?date=${day}&meal=${it.meal}`);render()}catch(e){S.opts[k]={options:[],cook_room:null};render()}}}
+async function routineAction(i,action){const it=S.day.items[i];
+try{S.day=await apiJ("/api/day/routine",{method:"POST",body:JSON.stringify({name:it.name,date:S.day.date,action})});S.opts={};if(action==='log')toast(`Logged ${it.name}`,OK);loadToday()}catch(e){toast(errText(e),BAD)}}
+async function useOption(day,meal,rid){try{await apiJ("/api/plan/slot",{method:"PUT",body:JSON.stringify({date:day,meal,recipe_id:rid})});S.open=rid?S.open:null;toast(rid?"Swapped. Grocery list updated.":"Marked as eating out",OK);await loadDay();loadPlan()}catch(e){toast(errText(e),BAD)}}
 
 function renderTimeline(entries){
 const viewDate = S.logDate || getLocalDate();
@@ -929,9 +993,12 @@ const input=document.getElementById("chatInput");const msg=input.value.trim();if
 S.chatMsgs.push({role:"user",content:msg});input.value="";S.sending=true;render();
 const chatDate = S.logDate || getLocalDate();
 try{const r=await api("/api/chat",{method:"POST",body:JSON.stringify({message:msg,date:chatDate})});
+if(r.day&&r.day.date===(S.logDate||getLocalDate()))S.day=r.day;
 if(r.type==="log"){S.chatMsgs.push({role:"bot",type:"log",content:r.message})}
-else if(r.type==="suggest"){S.chatMsgs.push({role:"bot",type:"suggest",content:r.message,originalQuery:msg})}
+else if(r.type==="suggest"){S.chatMsgs.push({role:"bot",type:"suggest",content:r.message,recipes:r.recipes||[],originalQuery:msg})}
 else if(r.type==="plan_event"){S.chatMsgs.push({role:"bot",type:"log",content:r.message})}
+else if(r.type==="swap"){S.chatMsgs.push({role:"bot",type:"log",content:r.message});loadPlan()}
+else if(r.type==="show_day"){S.chatMsgs.push({role:"bot",type:"chat",content:r.message});S.logDate=r.date===getLocalDate()?null:r.date;S.open=null;loadPlan();setTimeout(()=>document.getElementById("dayPlan")?.scrollIntoView({behavior:"smooth"}),600)}
 else{S.chatMsgs.push({role:"bot",type:"chat",content:r.message})}
 await loadToday()}catch(e){S.chatMsgs.push({role:"bot",type:"chat",content:"Something went wrong. Try again."})}
 S.sending=false;render();
@@ -946,7 +1013,7 @@ S.chatMsgs.push({role:"user",content:"Show me more ideas"});
 S.sending=true;render();
 const chatDate=S.logDate||getLocalDate();
 try{const r=await api("/api/chat",{method:"POST",body:JSON.stringify({message:msg,date:chatDate})});
-if(r.type==="suggest"){S.chatMsgs.push({role:"bot",type:"suggest",content:r.message,originalQuery:q})}
+if(r.type==="suggest"){S.chatMsgs.push({role:"bot",type:"suggest",content:r.message,recipes:r.recipes||[],originalQuery:q})}
 else{S.chatMsgs.push({role:"bot",type:"chat",content:r.message})}
 }catch(e){S.chatMsgs.push({role:"bot",type:"chat",content:"Something went wrong. Try again."})}
 S.sending=false;render();
@@ -1374,7 +1441,7 @@ if(!P)return h+`<div class="card row-sub">Loading…</div>`;
 if(!P.plan)return h+renderPlanForm(P.prefs||{},false);
 const plan=P.plan,days=plan.days,today=getLocalDate();
 const sel=(S.planDay&&days.find(d=>d.date===S.planDay))?S.planDay:(days.find(d=>d.date===today)||days[0]).date;
-h+=`<div class="chip-row" style="margin-bottom:10px">${days.map(d=>`<button class="chip ${d.date===sel?'on':''}" onclick="S.planDay='${d.date}';render()">${new Date(d.date+'T12:00:00').toLocaleDateString('en-US',{weekday:'short'})}</button>`).join('')}</div>`;
+h+=`<div class="chip-row" style="margin-bottom:10px">${days.map(d=>`<button class="chip ${d.date===sel?'on':''}" style="${d.cook_minutes>(plan.cook_cap||60)?'border-color:rgba(239,68,68,0.5)':''}" onclick="S.planDay='${d.date}';render()">${new Date(d.date+'T12:00:00').toLocaleDateString('en-US',{weekday:'short'})}${d.cook_minutes?` · ${d.cook_minutes}m`:''}</button>`).join('')}</div>`;
 const day=days.find(d=>d.date===sel);
 Object.entries(day.meals).forEach(([m,sl])=>{
 h+=`<div class="row"><div class="row-main ${sl?'tap':''}" ${sl?`onclick="openRecipe(${sl.recipe_id})"`:''}><div class="row-sub" style="text-transform:capitalize;margin:0 0 2px">${m}</div><div class="row-title">${sl?esc(sl.title):'<span style="color:rgba(255,255,255,0.45)">Eating out / not planned</span>'}</div>${sl&&sl.my_portion?`<div class="row-sub">Your portion: ${portionText(sl.my_portion)}</div>`:''}</div>
@@ -1382,7 +1449,10 @@ h+=`<div class="row"><div class="row-main ${sl?'tap':''}" ${sl?`onclick="openRec
 ${sl?(sl.logged?'<span style="color:#4ADE80;font-weight:700">✓</span>':(sel<=today?`<button class="btn btn-green btn-sm" onclick="logPlanned('${sel}','${m}')">Log</button>`:'')):''}</div>`});
 if(plan.notes)h+=`<div class="row-sub" style="margin:6px 2px 0">${esc(plan.notes)}</div>`;
 h+=`<div class="sec-title">To make on ${DAYS[plan.bake_day??6]}</div>`;
-plan.recipes.forEach(r=>{h+=`<div class="row tap" onclick="openRecipe(${r.id})"><div class="row-main"><div class="row-title">${esc(r.title)}</div><div class="row-sub">${r.scale}× the recipe · about ${r.servings_to_make} servings</div></div><span class="row-sub">›</span></div>`});
+const bk=plan.recipes.filter(r=>r.batch!==false),fr=plan.recipes.filter(r=>r.batch===false);
+if(!bk.length)h+=`<div class="row-sub">Nothing to batch-cook this week.</div>`;
+bk.forEach(r=>{h+=`<div class="row tap" onclick="openRecipe(${r.id})"><div class="row-main"><div class="row-title">${esc(r.title)}</div><div class="row-sub">${r.scale}× the recipe · about ${r.servings_to_make} servings${r.cook_minutes?` · ${r.cook_minutes} min`:''}</div></div><span class="row-sub">›</span></div>`});
+if(fr.length){h+=`<div class="sec-title">Cooked fresh on the day</div>`;fr.forEach(r=>{h+=`<div class="row tap" onclick="openRecipe(${r.id})"><div class="row-main"><div class="row-title">${esc(r.title)}</div><div class="row-sub">${r.cook_minutes?`${r.cook_minutes} min each time`:'time not set'} · ${r.servings_to_make} servings over the week</div></div><span class="row-sub">›</span></div>`})}
 if(P.prep&&P.prep.length){h+=`<div class="sec-title">Prep schedule</div><div class="card">`+P.prep.map((p,i)=>`<div style="display:flex;gap:12px;padding:9px 0;${i?'border-top:1px solid rgba(255,255,255,0.06)':''}"><div style="color:#4ADE80;font-weight:700;width:18px">${i+1}</div><div style="flex:1"><div class="row-title" style="font-size:13px">${esc(p.title)}${p.minutes?` <span class="row-sub">· ${p.minutes} min</span>`:''}</div><div class="row-sub">${esc(p.detail)}</div></div></div>`).join('')+`</div>`}
 const g=P.grocery||[];const left=g.filter(x=>!x.checked).length;
 h+=`<div class="sec-title">Grocery list · ${left} to buy <button class="chip" onclick="shareGrocery()">Share</button></div>`;
@@ -1434,29 +1504,56 @@ async function swapSlot(date,meal,rid){closeModal();try{S.plan=await apiJ("/api/
 
 // ── Recipes tab ──────────────────────────────────────
 function renderRecipes(){
-let h=`<div class="card"><div class="row-title" style="margin-bottom:8px">Add a recipe</div>
-<textarea class="textarea" id="recipeImport" placeholder="Paste a recipe link (e.g. a mealfinder.app recipe page) or the recipe text"></textarea>
+let h=`<div class="card"><div class="row-title" style="margin-bottom:8px">Add recipes</div>
+<textarea class="textarea" id="recipeImport" placeholder="Paste recipe links (one or many) or recipe text. Several recipes in one paste is fine."></textarea>
 <div style="display:flex;gap:8px;margin-top:10px">
-<button class="btn btn-p" style="flex:1" onclick="importRecipe()" ${S.importing?'disabled':''}>${S.importing?'<span class="spin">⏳</span> Reading…':'Import'}</button>
-<button class="btn btn-g" style="flex:1" onclick="document.getElementById('recipePhoto').click()" ${S.importing?'disabled':''}>📷 Photo / screenshot</button>
-<input type="file" id="recipePhoto" accept="image/*" style="display:none" onchange="importRecipePhoto(event)"></div>
-<div class="row-sub" style="margin-top:8px">You'll review the recipe before it's saved. Calories come from each ingredient.</div></div>`;
-const tags=['all','breakfast','lunch','dinner','snack','bake','light','high-protein'];
-h+=`<div class="chip-row" style="margin:4px 0 12px">${tags.map(t=>`<button class="chip ${S.recipeTag===t?'on':''}" onclick="S.recipeTag='${t}';render()">${t}</button>`).join('')}</div>`;
+<button class="btn btn-p" style="flex:2" onclick="importRecipe()" ${S.importing?'disabled':''}>${S.importing?'<span class="spin">⏳</span> Importing…':'Import'}</button>
+<button class="btn btn-g" style="flex:1" title="Screenshot or photo" onclick="document.getElementById('recipePhoto').click()" ${S.importing?'disabled':''}>📷</button>
+<button class="btn btn-g" style="flex:1" title="Cookbook PDF" onclick="document.getElementById('recipePdf').click()" ${S.importing||S.pdfJob?.status==='running'?'disabled':''}>📕 PDF</button>
+<input type="file" id="recipePhoto" accept="image/*" style="display:none" onchange="importRecipePhoto(event)">
+<input type="file" id="recipePdf" accept="application/pdf" style="display:none" onchange="importPdf(event)"></div>
+<div class="row-sub" style="margin-top:8px">Links and text are saved straight to your library; check anything marked <span class="badge" style="margin:0">Estimated</span>. A screenshot opens a review first. A cookbook PDF imports every recipe in it.</div>`;
+if(S.importLog){const L=S.importLog,done=L.filter(x=>!['waiting','working'].includes(x.status)).length;
+h+=`<div class="lbl" style="margin-top:14px">${done<L.length?`Importing ${done+1} of ${L.length}…`:`Done: ${L.filter(x=>x.status==='saved'||x.status==='estimated').length} added`}${done===L.length?` <span style="cursor:pointer;color:rgba(255,255,255,0.4)" onclick="S.importLog=null;render()">· clear</span>`:''}</div>`;
+L.forEach(x=>{const st={waiting:'<span class="row-sub">waiting</span>',working:'<span class="spin">⏳</span>',saved:'<span style="color:#4ADE80">✓ Saved</span>',estimated:'<span class="badge" style="margin:0">Estimated</span>',exists:'<span class="row-sub">Already saved</span>',failed:'<span style="color:#F87171">✕ Failed</span>'}[x.status];
+h+=`<div class="imp-row ${x.id?'tap':''}" ${x.id?`onclick="openRecipe(${x.id})"`:''}><div class="row-main"><div style="color:#fff">${esc(x.title||x.label)}</div>${x.error?`<div class="row-sub" style="color:#F87171">${esc(x.error)}</div>`:''}</div>${st}</div>`})}
+if(S.pdfJob){const j=S.pdfJob,n=j.results.filter(x=>x.status==='saved'||x.status==='estimated').length;
+h+=`<div class="lbl" style="margin-top:14px">📕 ${esc(j.name||'Cookbook')}: ${j.status==='done'?'done':`reading part ${Math.min(j.done+1,j.total)} of ${j.total}…`} · ${n} recipes added</div><div class="ws-bar"><div style="width:${j.total?Math.round(j.done/j.total*100):0}%"></div></div>`}
+h+=`</div>`;
+const tags=['all','quick','breakfast','lunch','dinner','snack','bake','high-protein','estimated'];
+h+=`<div class="chip-row" style="margin:4px 0 12px">${tags.map(t=>`<button class="chip ${S.recipeTag===t?'on':''}" onclick="S.recipeTag='${t}';render()">${t==='quick'?'≤ 15 min':t}</button>`).join('')}</div>`;
 if(!S.recipes)return h+`<div class="row-sub">Loading…</div>`;
-const list=S.recipeTag==='all'?S.recipes:S.recipes.filter(r=>r.tags.includes(S.recipeTag));
-if(!list.length)h+=`<div class="empty-state"><div class="empty-icon">📖</div><div class="empty-text">${S.recipes.length?'No recipes with that tag.':'No recipes yet. Paste a link or snap a recipe card to start your library.'}</div></div>`;
-list.forEach(r=>{h+=`<div class="row tap" onclick="openRecipe(${r.id})"><div class="row-main"><div class="row-title">${esc(r.title)}</div><div class="row-sub">${fmtN(r.per_serving.calories)} cal · ${r.per_serving.protein} g protein · ${r.per_serving.fiber} g fiber per serving${r.weighed?' · ⚖️ weighed':''}</div>${r.tags.length?`<div class="row-sub">${r.tags.map(esc).join(' · ')}</div>`:''}</div><span class="row-sub">›</span></div>`});
+const list=S.recipes.filter(r=>S.recipeTag==='all'||(S.recipeTag==='quick'?(r.cook_minutes&&r.cook_minutes<=15):S.recipeTag==='estimated'?r.estimated:r.tags.includes(S.recipeTag)));
+h+=`<div class="row-sub" style="margin:0 2px 8px">${list.length} recipe${list.length===1?'':'s'}</div>`;
+if(!list.length)h+=`<div class="empty-state"><div class="empty-icon">📖</div><div class="empty-text">${S.recipes.length?'No recipes match.':'No recipes yet. Paste some links above to start your library.'}</div></div>`;
+list.forEach(r=>{h+=`<div class="row tap" onclick="openRecipe(${r.id})"><div class="row-main"><div class="row-title">${esc(r.title)}${r.estimated?'<span class="badge">Estimated</span>':''}</div><div class="row-sub">${fmtN(r.per_serving.calories)} cal · ${r.per_serving.protein} g protein per serving${r.cook_minutes?` · ⏱ ${r.cook_minutes} min`:''}${r.weighed?' · ⚖️':''}</div>${r.tags.length?`<div class="row-sub">${r.tags.map(esc).join(' · ')}</div>`:''}</div><span class="row-sub">›</span></div>`});
 return h}
 
-async function importRecipe(){const v=document.getElementById("recipeImport").value.trim();if(!v){toast("Paste a link or recipe text",BAD);return}
-const isUrl=/^https?:\/\/\S+$/i.test(v);S.importing=true;render();
-try{const d=await apiJ("/api/recipes/import",{method:"POST",body:JSON.stringify(isUrl?{url:v}:{text:v})});showDraft(d.draft)}catch(e){toast(errText(e),BAD)}
-S.importing=false;if(S.tab==='recipes'){const keep=document.getElementById("recipeImport")?.value;render();const ta=document.getElementById("recipeImport");if(ta&&keep)ta.value=keep}}
+async function importRecipe(){const ta=document.getElementById("recipeImport");const v=(ta?.value||'').trim();if(!v){toast("Paste links or recipe text",BAD);return}
+const urls=[...new Set(v.match(/https?:\/\/[^\s<>"')]+/g)||[])];
+const textOnly=urls.length?v.replace(/https?:\/\/[^\s<>"')]+/g,'').trim().length<40:false;
+S.importing=true;
+if(urls.length&&textOnly){
+S.importLog=urls.map(u=>({url:u,label:u.replace(/^https?:\/\/(www\.)?/,'').replace(/^mealfinder\.app\/recipes\//,'').slice(0,70),status:'waiting'}));ta.value='';render();
+let next=0;const worker=async()=>{while(next<S.importLog.length){const x=S.importLog[next++];x.status='working';render();
+try{const r=await apiJ("/api/recipes/import-save",{method:"POST",body:JSON.stringify({url:x.url})});const f=r.results[0]||{};Object.assign(x,{status:f.status||'failed',title:f.title,id:f.id,error:f.error});
+r.results.slice(1).forEach(e=>S.importLog.push({...e,label:e.title}))}catch(e){x.status='failed';x.error=errText(e)}render()}};
+await Promise.all([worker(),worker()])}
+else{S.importLog=[{label:'Pasted text',status:'working'}];render();
+try{const r=await apiJ("/api/recipes/import-save",{method:"POST",body:JSON.stringify({text:v})});S.importLog=r.results.map(e=>({...e,label:e.title}));ta.value=''}catch(e){S.importLog=[{label:'Pasted text',status:'failed',error:errText(e)}]}}
+S.importing=false;await loadRecipes();loadDay();
+const added=S.importLog.filter(x=>x.status==='saved'||x.status==='estimated').length;toast(`${added} recipe${added===1?'':'s'} added`,added?OK:BAD)}
 async function importRecipePhoto(e){const f=e.target.files?.[0];if(!f)return;S.importing=true;render();
 const fd=new FormData();fd.append("file",f);
 try{const r=await apiFetch("/api/recipes/import-photo",{method:"POST",body:fd});showDraft((await r.json()).draft)}catch(err){toast(errText(err),BAD);reportClientError("recipePhoto",err)}
 S.importing=false;render();e.target.value=""}
+async function importPdf(e){const f=e.target.files?.[0];if(!f)return;e.target.value="";
+const fd=new FormData();fd.append("file",f);
+try{const r=await apiFetch("/api/recipes/import-pdf",{method:"POST",body:fd});S.pdfJob=await r.json();render();pollPdf()}catch(err){toast(errText(err),BAD)}}
+async function pollPdf(){if(!S.pdfJob||S.pdfJob.status==='done')return;
+try{S.pdfJob=await apiJ(`/api/recipes/import-pdf/${S.pdfJob.id}`);
+if(S.pdfJob.status==='done'){await loadRecipes();loadDay();toast(`${S.pdfJob.results.filter(x=>x.status==='saved'||x.status==='estimated').length} recipes added from the PDF`,OK)}else render()}catch(err){}
+if(S.pdfJob.status!=='done')setTimeout(pollPdf,3000)}
 
 function ingAmt(i){const a=String(i.amount||'').trim(),g=i.grams?`${i.grams} g`:'';
 if(!a)return g;if(!g||new RegExp('\\b'+i.grams+'\\s*(g|ml)\\b','i').test(a))return esc(a);return `${esc(a)} · ${g}`}
@@ -1467,7 +1564,9 @@ document.getElementById("modalContainer").innerHTML=`<div class="modal-bg"><div 
 <label>Title</label><input id="drTitle" value="${esc(d.title)}">
 <div style="display:flex;gap:8px"><div style="flex:1"><label>Servings</label><input id="drServ" type="number" value="${sv}" oninput="S.draft.servings=parseFloat(this.value)||1;document.getElementById('drPer').textContent=drPer()"></div>
 <div style="flex:2"><label>Per serving</label><div id="drPer" style="padding:13px 0;font-size:14px">${drPer()}</div></div></div>
+<label>Cooking time (minutes)</label><input id="drMin" type="number" value="${d.cook_minutes||''}" placeholder="e.g. 30">
 ${d.source?`<div class="row-sub" style="margin-top:6px">Source: ${esc(d.source)}</div>`:''}
+${d.estimated?`<div class="row-sub" style="margin-top:6px;color:#FBBF24">The source didn't list amounts, so these are estimates.</div>`:''}
 ${d.tags.length?`<div class="chip-row" style="margin-top:10px">${d.tags.map(x=>`<span class="chip" style="cursor:default">${esc(x)}</span>`).join('')}</div>`:''}
 <label>Ingredients (${d.ingredients.length})</label>
 ${d.ingredients.map((i,k)=>`<div class="ing-row"><div style="flex:1">${esc(i.name)} <span class="row-sub">${ingAmt(i)}</span></div><div class="row-sub">${fmtN(i.calories)} cal</div><button class="scan-del" onclick="S.draft.ingredients.splice(${k},1);showDraft(S.draft)">×</button></div>`).join('')}
@@ -1476,8 +1575,9 @@ ${d.steps.length?`<label>Steps</label><div class="row-sub">${d.steps.map((x,k)=>
 <button class="btn btn-green btn-full" style="margin-top:18px" onclick="saveDraft()">Save to recipes</button>
 <button class="btn btn-g btn-full" style="margin-top:8px" onclick="S.draft=null;closeModal()">Discard</button></div></div>`}
 function drPer(){const d=S.draft,t=draftTotals(d),sv=d.servings||1;return `${fmtN(t.calories/sv)} cal · ${Math.round(t.protein/sv)} g protein · ${Math.round(t.fiber/sv)} g fiber`}
-async function saveDraft(){const d={...S.draft,title:document.getElementById("drTitle").value.trim(),servings:parseFloat(document.getElementById("drServ").value)||1};
-try{const r=await apiJ("/api/recipes",{method:"POST",body:JSON.stringify(d)});S.draft=null;closeModal();toast("Saved to recipes",OK);
+async function saveDraft(){const d={...S.draft,title:document.getElementById("drTitle").value.trim(),servings:parseFloat(document.getElementById("drServ").value)||1,cook_minutes:parseInt(document.getElementById("drMin").value)||0};
+const replace=S.draft._replaceId;delete d._replaceId;
+try{const r=replace?await apiJ(`/api/recipes/${replace}`,{method:"PUT",body:JSON.stringify({...d,estimated:false})}):await apiJ("/api/recipes",{method:"POST",body:JSON.stringify(d)});S.draft=null;closeModal();toast("Saved to recipes",OK);
 const ta=document.getElementById("recipeImport");if(ta)ta.value="";await loadRecipes();openRecipe(r.id)}catch(e){toast(errText(e),BAD)}}
 
 async function openRecipe(id){try{S.recipeView=await apiJ(`/api/recipes/${id}`);showRecipeModal()}catch(e){toast(errText(e),BAD)}}
@@ -1486,7 +1586,9 @@ function showRecipeModal(){const r=S.recipeView;const ps=r.per_serving;
 document.getElementById("modalContainer").innerHTML=`<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal">
 <h3 style="margin-bottom:6px">${esc(r.title)}</h3>
 ${r.source?`<div class="row-sub" style="margin-bottom:8px">${esc(r.source)}</div>`:''}
-<div class="row-sub" style="margin-bottom:14px">${fmtN(ps.calories)} cal · ${ps.protein} g protein · ${ps.fiber} g fiber per serving · serves ${r.servings}</div>
+<div class="row-sub" style="margin-bottom:10px">${fmtN(ps.calories)} cal · ${ps.protein} g protein · ${ps.fiber} g fiber per serving · serves ${r.servings}</div>
+${r.estimated?`<div class="note-card" style="background:rgba(251,191,36,0.07);border-color:rgba(251,191,36,0.25)"><b>Amounts are estimated.</b> The source didn't list quantities, so this recipe isn't used in plans until you confirm it or fix it from a screenshot of the real recipe.<div class="pi-actions"><button class="btn btn-green btn-sm" onclick="confirmEstimate(${r.id})">Looks right</button><button class="btn btn-g btn-sm" onclick="document.getElementById('fixPhoto').click()">Fix from screenshot</button><input type="file" id="fixPhoto" accept="image/*" style="display:none" onchange="fixFromPhoto(event,${r.id})"></div></div>`:''}
+<div style="display:flex;align-items:center;gap:8px;margin-bottom:14px;font-size:13px;color:rgba(255,255,255,0.7)">⏱ Cooking time <input id="rmMin" type="number" value="${r.cook_minutes||''}" placeholder="min" style="width:70px;padding:6px 8px;margin:0"> min <button class="chip" onclick="saveCookMinutes(${r.id})">Save</button></div>
 <div class="lbl" style="margin-top:0">Portions${r.cooked_weight_g?'':' (weigh the finished dish to get grams)'}</div>
 ${(r.portions||[]).map(p=>`<div class="row"><div class="row-main"><div class="row-title">${p.user_id===currentUser.id?'You':esc(p.name)}</div><div class="row-sub">${portionText(p)} · ${p.protein} g protein</div></div></div>`).join('')}
 <div style="display:flex;gap:8px;margin-top:12px"><button class="btn btn-green" style="flex:1" onclick="showLogPortion()">Log my portion</button><button class="btn btn-p" style="flex:1" onclick="startRecipeCook()">Cook</button></div>
@@ -1515,6 +1617,11 @@ document.getElementById("modalContainer").innerHTML=`<div class="modal-bg" oncli
 <button class="btn btn-g btn-full" style="margin-top:8px" onclick="showRecipeModal()">Back</button></div></div>`}
 async function saveWeigh(){const g=parseFloat(document.getElementById("wgG").value)||0,b=parseFloat(document.getElementById("wgB").value)||1;
 try{S.recipeView=await apiJ(`/api/recipes/${S.recipeView.id}/cooked-weight`,{method:"PUT",body:JSON.stringify({grams:g,batches:b})});toast("Saved. Portions are now in grams.",OK);showRecipeModal();loadRecipes();loadPlan()}catch(e){toast(errText(e),BAD)}}
+async function confirmEstimate(id){try{S.recipeView=await apiJ(`/api/recipes/${id}`,{method:"PUT",body:JSON.stringify({estimated:false})});toast("Confirmed. It can now be planned.",OK);showRecipeModal();loadRecipes()}catch(e){toast(errText(e),BAD)}}
+async function saveCookMinutes(id){const v=parseInt(document.getElementById("rmMin").value)||0;try{S.recipeView=await apiJ(`/api/recipes/${id}`,{method:"PUT",body:JSON.stringify({cook_minutes:v})});toast("Saved",OK);showRecipeModal();loadRecipes();loadDay()}catch(e){toast(errText(e),BAD)}}
+async function fixFromPhoto(e,id){const f=e.target.files?.[0];if(!f)return;toast("Reading the screenshot…");
+const fd=new FormData();fd.append("file",f);
+try{const r=await apiFetch("/api/recipes/import-photo",{method:"POST",body:fd});const d=(await r.json()).draft;d._replaceId=id;d.source=d.source||S.recipeView.source;showDraft(d)}catch(err){toast(errText(err),BAD)}}
 async function deleteRecipe(id){if(!confirm("Delete this recipe?"))return;try{await apiJ(`/api/recipes/${id}`,{method:"DELETE"});closeModal();toast("Deleted",OK);loadRecipes()}catch(e){toast(errText(e),BAD)}}
 function stepTimer(t){const m=String(t).match(/(\d+)\s*(?:-|to|–)?\s*(?:\d+\s*)?(?:min|minutes)\b/i);return m?Math.min(parseInt(m[1]),180)*60:0}
 function startRecipeCook(){const r=S.recipeView,p=myPortion(r)||{};
@@ -1528,21 +1635,38 @@ document.getElementById("modalContainer").innerHTML=`<div class="modal-bg" oncli
 <h3>More</h3>
 <button class="menu-btn" onclick="closeModal();setTab('fridge')">🧊 Fridge</button>
 <button class="menu-btn" onclick="closeModal();setTab('meals')">🍳 Meal ideas</button>
+<button class="menu-btn" onclick="showRoutine()">☕ Daily routine (chai, shakes)</button>
 <button class="menu-btn" onclick="showUsualEvents()">🍷 Usual week (drinks, dinners out)</button>
 <button class="menu-btn" onclick="showPlanPrefs()">🗓️ Meal plan preferences</button>
 <button class="menu-btn" onclick="showProfileMenu()">👤 Profile and targets</button>
 <button class="btn btn-g btn-full" style="margin-top:8px" onclick="closeModal()">Close</button></div></div>`}
+const WHEN_OPTS=[["morning","Morning"],["after_workout","After workout"],["afternoon","Afternoon"],["evening","Evening"]];
+const ROUTINE_PRESETS=[{name:"Chai",calories:90,protein:3,fiber:0,when:"morning",days:[0,1,2,3,4,5,6]},{name:"Whey isolate (20 g)",calories:75,protein:18,fiber:0,when:"after_workout",days:[0,1,2,3,4,5]},{name:"Black coffee",calories:5,protein:0,fiber:0,when:"morning",days:[0,1,2,3,4,5,6]}];
+async function showRoutine(){try{S.routine=(await apiJ("/api/routine")).routine}catch(e){S.routine=[]}renderRoutineModal()}
+function renderRoutineModal(){const R=S.routine;
+document.getElementById("modalContainer").innerHTML=`<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal">
+<h3>Daily routine</h3><div class="row-sub" style="margin-bottom:12px">Things you have most days outside meals. They show on your day plan, and the meals are sized around them. Tap a day to turn it off.</div>
+${R.map((it,i)=>`<div class="card" style="padding:12px;margin-bottom:8px">
+<div style="display:flex;gap:8px"><input value="${esc(it.name)}" oninput="S.routine[${i}].name=this.value" style="flex:2;margin:0" placeholder="Name"><button class="scan-del" onclick="S.routine.splice(${i},1);renderRoutineModal()">×</button></div>
+<div style="display:flex;gap:8px;margin-top:8px"><input type="number" value="${it.calories}" oninput="S.routine[${i}].calories=+this.value" style="margin:0" placeholder="cal"><input type="number" value="${it.protein}" oninput="S.routine[${i}].protein=+this.value" style="margin:0" placeholder="protein g">
+<select onchange="S.routine[${i}].when=this.value" style="margin:0">${WHEN_OPTS.map(w=>`<option value="${w[0]}" ${it.when===w[0]?'selected':''}>${w[1]}</option>`).join('')}</select></div>
+<div class="chip-row" style="margin-top:8px">${DAYS.map((d,k)=>`<button class="chip ${it.days.includes(k)?'on':''}" style="padding:4px 9px" onclick="toggleRoutineDay(${i},${k})">${d.slice(0,2)}</button>`).join('')}</div></div>`).join('')}
+<div class="lbl">Add</div><div class="chip-row">${ROUTINE_PRESETS.filter(p=>!R.some(x=>x.name===p.name)).map((p,k)=>`<button class="chip" onclick="S.routine.push({...ROUTINE_PRESETS.find(x=>x.name==='${p.name}')});renderRoutineModal()">${p.name}</button>`).join('')}<button class="chip" onclick="S.routine.push({name:'',calories:0,protein:0,fiber:0,when:'afternoon',days:[0,1,2,3,4,5,6]});renderRoutineModal()">+ Other</button></div>
+<button class="btn btn-green btn-full" style="margin-top:18px" onclick="saveRoutine()">Save</button>
+<button class="btn btn-g btn-full" style="margin-top:8px" onclick="closeModal()">Cancel</button></div></div>`}
+function toggleRoutineDay(i,k){const d=S.routine[i].days;const j=d.indexOf(k);if(j>=0)d.splice(j,1);else d.push(k);renderRoutineModal()}
+async function saveRoutine(){try{await apiJ("/api/routine",{method:"PUT",body:JSON.stringify({items:S.routine.filter(x=>x.name.trim())})});closeModal();toast("Routine saved",OK);loadDay()}catch(e){toast(errText(e),BAD)}}
 async function showPlanPrefs(){const pr=S.plan?.prefs||{foods:'',bake_day:6,meals:['breakfast','lunch','dinner']};
 document.getElementById("modalContainer").innerHTML=`<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal">
 <h3>Meal plan preferences</h3>
 <label>Foods you eat</label><input id="ppFoods" value="${esc(pr.foods||'')}" placeholder="mostly vegetarian, chicken, branzino">
 <label>Cook / bake day</label><select id="ppBake">${DAYS.map((d,i)=>`<option value="${i}" ${pr.bake_day==i?'selected':''}>${d}</option>`).join('')}</select>
-<label>Meals to plan</label><div class="chip-row">${['breakfast','lunch','dinner'].map(m=>`<button class="chip ${pr.meals.includes(m)?'on':''}" data-meal="${m}" onclick="this.classList.toggle('on')">${m}</button>`).join('')}</div>
+<label>Meals to plan</label><div class="chip-row">${['breakfast','lunch','snack','dinner'].map(m=>`<button class="chip ${pr.meals.includes(m)?'on':''}" data-meal="${m}" onclick="this.classList.toggle('on')">${m}</button>`).join('')}</div>
 <button class="btn btn-green btn-full" style="margin-top:18px" onclick="savePlanPrefs()">Save</button>
 <button class="btn btn-g btn-full" style="margin-top:8px" onclick="closeModal()">Cancel</button></div></div>`}
 async function savePlanPrefs(){const meals=[...document.querySelectorAll('[data-meal].on')].map(b=>b.dataset.meal);
 try{const prefs=await apiJ("/api/plan/prefs",{method:"PUT",body:JSON.stringify({foods:document.getElementById("ppFoods").value.trim(),bake_day:parseInt(document.getElementById("ppBake").value),meals})});
-if(S.plan)S.plan.prefs=prefs;closeModal();toast("Saved",OK)}catch(e){toast(errText(e),BAD)}}
+if(S.plan)S.plan.prefs=prefs;closeModal();toast("Saved",OK);loadDay()}catch(e){toast(errText(e),BAD)}}
 
 // ── Init ─────────────────────────────────────────────
 async function init(){

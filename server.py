@@ -220,6 +220,20 @@ async def remove_weight(log_date: str, request: Request):
 
 # ── Chat Endpoint (main interface) ───────────────
 
+def _day_change(before, after):
+    """' Lunch is now 480 cal, dinner 560.' when logging changed the portions still to come."""
+    was = {x["meal"]: x for x in before["items"] if x["kind"] == "meal" and x.get("portion") and not x["logged"]}
+    changes = []
+    for x in after["items"]:
+        if x["kind"] == "meal" and x.get("portion") and not x["logged"] and x["meal"] in was:
+            if abs(x["portion"]["calories"] - was[x["meal"]]["portion"]["calories"]) >= 20:
+                changes.append(f"{x['label'].lower()} {x['portion']['calories']} cal")
+    if not changes:
+        return ""
+    text = ", ".join(changes)
+    return f" Rest of today adjusted: {text[0].upper() + text[1:]}."
+
+
 @app.post("/api/chat")
 async def chat(req: ChatRequest, request: Request):
     user_id = require_auth(request)
@@ -231,22 +245,66 @@ async def chat(req: ChatRequest, request: Request):
         result = await process_chat_message(user_id, req.message, plan_date=date.fromisoformat(log_date))
 
         save_chat_message(user_id, "user", req.message, log_date)
+        kind = result.get("type")
 
-        if result.get("type") == "log":
+        if kind == "log" and (result.get("routine") or result.get("meal")):
+            # A routine item or a planned meal: log it from the plan, then say how the day changed.
+            before = await asyncio.to_thread(planner.get_day, user_id, log_date)
+            try:
+                if result.get("routine"):
+                    after = planner.log_routine(user_id, result["routine"], log_date)
+                    what = result["routine"]
+                else:
+                    planner.log_planned_meal(user_id, log_date, result["meal"])
+                    after = planner.get_day(user_id, log_date)
+                    what = f"your {result['meal']}"
+                msg = f"Logged {what}." + _day_change(before, after)
+            except tools.ToolError as e:
+                msg, after = f"I couldn't log that: {e}", before
+            save_chat_message(user_id, "assistant", msg, log_date)
+            return {"type": "log", "message": msg, "day": after}
+
+        if kind == "swap":
+            try:
+                day = result.get("date") or log_date
+                planner.set_slot(user_id, day, result.get("meal", ""), result.get("recipe_id"))
+                msg = result.get("message") or "Plan updated."
+                out = {"type": "swap", "message": msg, "date": day, "day": planner.get_day(user_id, day)}
+            except (tools.ToolError, ValueError, TypeError) as e:
+                msg = f"I couldn't change the plan: {e}"
+                out = {"type": "chat", "message": msg}
+            save_chat_message(user_id, "assistant", msg, log_date)
+            return out
+
+        if kind == "show_day":
+            day = result.get("date") or log_date
+            try:
+                date.fromisoformat(day)
+            except ValueError:
+                day = log_date
+            msg = result.get("message") or "Here's the plan."
+            save_chat_message(user_id, "assistant", msg, log_date)
+            return {"type": "show_day", "message": msg, "date": day}
+
+        if kind == "log":
+            before = await asyncio.to_thread(planner.get_day, user_id, log_date)
             cal = result.get("calories", 0)
             prot = result.get("protein", 0)
             fib = result.get("fiber", 0)
             desc = result.get("description", req.message)
             add_food_log_entry(log_date, user_id, desc, cal, prot, fib, source="chat")
             save_quick_log(desc, cal, prot, fib)
-            save_chat_message(user_id, "assistant", f"Logged: {desc} ({cal} cal, {prot}g protein, {fib}g fiber)", log_date)
+            after = planner.get_day(user_id, log_date)
+            msg = f"Logged: {desc} ({cal} cal, {prot}g protein, {fib}g fiber)." + _day_change(before, after)
+            save_chat_message(user_id, "assistant", msg, log_date)
             return {
                 "type": "log",
                 "description": desc,
                 "calories": cal,
                 "protein": prot,
                 "fiber": fib,
-                "message": f"Logged: {desc} ({cal} cal, {prot}g protein, {fib}g fiber)",
+                "message": msg,
+                "day": after,
             }
         elif result.get("type") == "plan_event":
             try:
@@ -258,8 +316,18 @@ async def chat(req: ChatRequest, request: Request):
             return {"type": "plan_event", "message": msg, "date": result.get("date")}
         elif result.get("type") == "suggest":
             msg = result.get("message", "")
-            save_chat_message(user_id, "assistant", msg, log_date)
-            return {"type": "suggest", "message": msg}
+            ids = [i for i in (result.get("recipe_ids") or []) if isinstance(i, int)][:3]
+            cards = []
+            for rid in ids:
+                try:
+                    r = recipes.get_recipe(user_id, rid)
+                    cards.append({"id": r["id"], "title": r["title"], "cook_minutes": r["cook_minutes"],
+                                  "per_serving": r["per_serving"], "portion": next(
+                                      (p for p in r["portions"] if p["user_id"] == user_id), None)})
+                except tools.ToolError:
+                    pass
+            save_chat_message(user_id, "assistant", msg + "".join(f"\n• {c['title']}" for c in cards), log_date)
+            return {"type": "suggest", "message": msg, "recipes": cards}
         else:
             msg = result.get("message", "")
             save_chat_message(user_id, "assistant", msg, log_date)
@@ -665,6 +733,78 @@ class PlanPrefsRequest(BaseModel):
     foods: Optional[str] = Field(None, max_length=500)
     bake_day: Optional[int] = None
     meals: Optional[list] = None
+
+
+class RoutineRequest(BaseModel):
+    items: list = Field(default_factory=list, max_length=10)
+
+class RoutineActionRequest(BaseModel):
+    name: str = Field(..., max_length=60)
+    date: Optional[str] = None
+    action: Literal["log", "skip", "unskip"] = "log"
+
+class ImportSaveRequest(BaseModel):
+    url: Optional[str] = Field(None, max_length=2000)
+    text: Optional[str] = Field(None, max_length=30000)
+
+
+@app.get("/api/day")
+async def get_day_route(request: Request, date: Optional[str] = None):
+    user_id = require_auth(request)
+    return _tool(planner.get_day, user_id, date or get_client_date(request))
+
+@app.get("/api/day/options")
+async def day_options(request: Request, meal: str, date: Optional[str] = None):
+    user_id = require_auth(request)
+    return _tool(planner.meal_options, user_id, date or get_client_date(request), meal)
+
+@app.post("/api/day/routine")
+async def day_routine(req: RoutineActionRequest, request: Request):
+    user_id = require_auth(request)
+    day = req.date or get_client_date(request)
+    if req.action == "log":
+        return _tool(planner.log_routine, user_id, req.name, day)
+    return _tool(planner.skip_routine, user_id, req.name, day, req.action == "skip")
+
+@app.get("/api/routine")
+async def get_routine(request: Request):
+    user_id = require_auth(request)
+    return {"routine": planner.get_prefs(user_id)["routine"]}
+
+@app.put("/api/routine")
+async def put_routine(req: RoutineRequest, request: Request):
+    user_id = require_auth(request)
+    return {"routine": _tool(planner.set_routine, user_id, req.items)}
+
+@app.post("/api/recipes/import-save")
+async def import_save(req: ImportSaveRequest, request: Request):
+    """Import every recipe in a link or pasted text straight into the library."""
+    user_id = require_auth(request)
+    if not ANTHROPIC_API_KEY:
+        raise HTTPException(status_code=500, detail="ANTHROPIC_API_KEY not configured")
+    try:
+        return await recipes.import_and_save(user_id, url=req.url, text=req.text)
+    except recipes.ToolError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.exception(f"Recipe import failed for {user_id}: {e}")
+        raise HTTPException(status_code=502, detail="Couldn't read a recipe from that. Try pasting the text.")
+
+@app.post("/api/recipes/import-pdf")
+async def import_pdf(request: Request, file: UploadFile = File(...)):
+    user_id = require_auth(request)
+    if not ANTHROPIC_API_KEY:
+        raise HTTPException(status_code=500, detail="ANTHROPIC_API_KEY not configured")
+    data = await file.read()
+    if len(data) > 40_000_000:
+        raise HTTPException(status_code=400, detail="That PDF is too big (40 MB max).")
+    logger.info(f"Cookbook PDF from {user_id}: {len(data)} bytes")
+    return _tool(recipes.start_pdf_import, user_id, data, file.filename or "")
+
+@app.get("/api/recipes/import-pdf/{job_id}")
+async def import_pdf_status(job_id: str, request: Request):
+    user_id = require_auth(request)
+    return _tool404(recipes.pdf_job, user_id, job_id)
 
 
 @app.get("/api/plan")

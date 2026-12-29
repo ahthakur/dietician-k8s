@@ -8,6 +8,7 @@ list and keeps what was already ticked off.
 """
 
 import math
+import re
 from datetime import date, timedelta
 
 import db
@@ -15,9 +16,14 @@ import energy
 import recipes
 from tools import ToolError, get_user_today
 
-MEALS = ("breakfast", "lunch", "dinner")
+MEALS = ("breakfast", "lunch", "snack", "dinner")
 DAY_NAMES = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-DEFAULT_PREFS = {"foods": "", "bake_day": 6, "meals": list(MEALS)}
+DEFAULT_PREFS = {"foods": "", "bake_day": 6, "meals": ["breakfast", "lunch", "dinner"], "routine": [], "skips": {}}
+COOK_CAP = 60                     # minutes of fresh cooking a day; the cook/bake day doesn't count
+# Routine items (chai, a post-workout shake) sit between meals at these points of the day.
+WHEN = ("morning", "after_workout", "afternoon", "evening")
+WHEN_LABEL = {"morning": "Morning", "after_workout": "After workout", "afternoon": "Afternoon", "evening": "Evening"}
+DAY_ORDER = ("morning", "breakfast", "after_workout", "lunch", "afternoon", "snack", "dinner", "evening")
 
 
 def week_start_of(day):
@@ -44,6 +50,65 @@ def set_prefs(user_id, foods=None, bake_day=None, meals=None):
         prefs["meals"] = meals
     db.set_plan_prefs(user_id, prefs)
     return prefs
+
+
+def set_routine(user_id, items):
+    """The things this person has most days, outside the planned meals (chai, a post-workout shake).
+    Each: name, calories, protein, fiber, days (0=Mon..6=Sun), when (one of WHEN)."""
+    clean = []
+    for it in (items or [])[:10]:
+        name = str(it.get("name") or "").strip()[:60]
+        if not name:
+            continue
+        days = sorted({int(d) for d in (it.get("days") or range(7)) if str(d).isdigit() and int(d) in range(7)})
+        when = it.get("when") if it.get("when") in WHEN else "morning"
+        try:
+            cal, prot, fib = (max(0, min(float(it.get(k) or 0), lim)) for k, lim in
+                              (("calories", 2000), ("protein", 200), ("fiber", 100)))
+        except (TypeError, ValueError):
+            raise ToolError(f"{name}: calories, protein and fiber must be numbers.")
+        clean.append({"name": name, "calories": round(cal), "protein": round(prot, 1), "fiber": round(fib, 1),
+                      "days": days or list(range(7)), "when": when})
+    prefs = get_prefs(user_id)
+    prefs["routine"] = clean
+    db.set_plan_prefs(user_id, prefs)
+    return clean
+
+
+def _routine_ref(item):
+    return "routine:" + re.sub(r"[^a-z0-9]+", "-", item["name"].lower()).strip("-")
+
+
+def _routine_item(user_id, name):
+    for it in get_prefs(user_id)["routine"]:
+        if it["name"].lower() == (name or "").strip().lower():
+            return it
+    raise ToolError(f"{name!r} isn't in your routine.")
+
+
+def log_routine(user_id, name, day=None):
+    """Log a routine item (it's then ticked on the day plan)."""
+    it = _routine_item(user_id, name)
+    day = day or get_user_today(user_id)
+    if _routine_ref(it) in db.get_meal_refs(user_id, day):
+        return get_day(user_id, day)
+    db.add_food_log_entry(day, user_id, it["name"], it["calories"], it["protein"], it["fiber"], source="routine",
+                          meal_ref=_routine_ref(it))
+    return get_day(user_id, day)
+
+
+def skip_routine(user_id, name, day=None, skip=True):
+    """Not having a routine item on a day (e.g. no gym, so no shake): its calories go back to the meals."""
+    it = _routine_item(user_id, name)
+    day = day or get_user_today(user_id)
+    prefs = get_prefs(user_id)
+    keep = {d: v for d, v in (prefs.get("skips") or {}).items() if d >= str(date.fromisoformat(day) - timedelta(days=14))}
+    names = set(keep.get(day, []))
+    (names.add if skip else names.discard)(it["name"])
+    keep[day] = sorted(names)
+    prefs["skips"] = {d: v for d, v in keep.items() if v}
+    db.set_plan_prefs(user_id, prefs)
+    return get_day(user_id, day)
 
 
 def _household(user_id):
@@ -108,6 +173,36 @@ def _portions(members, r, meal, day, cache=None):
     return {m["google_id"]: recipes.portion_for(r, _target(m["google_id"], meal, day, cache)) for m in members}
 
 
+def _batch_ids(plan, lib):
+    """Dishes made ahead on the cook day: the plan's list, else those tagged bake/batch/sheet-pan."""
+    if plan.get("batch") is not None:
+        return set(plan["batch"])
+    return {rid for rid, r in lib.items() if recipes.is_batch(r)}
+
+
+def _fresh_minutes(slots, lib, batch):
+    """Minutes of fresh cooking for a day's slots (each dish counted once)."""
+    ids = {sl["recipe_id"] for sl in slots.values() if sl and sl.get("recipe_id") in lib}
+    return sum(lib[i].get("cook_minutes") or 0 for i in ids if i not in batch)
+
+
+def _recompute(plan, lib):
+    """How much of each dish to make, which are batch-cooked, and fresh cooking minutes per day."""
+    batch = _batch_ids(plan, lib)
+    used = {}
+    for slots in plan["meals"].values():
+        for slot in slots.values():
+            if slot and slot.get("recipe_id") in lib:
+                used[slot["recipe_id"]] = used.get(slot["recipe_id"], 0) + sum(
+                    p["fraction"] for p in slot.get("portions", {}).values())
+    plan["recipes"] = [{"id": rid, "title": lib[rid]["title"], "scale": round(f, 2),
+                        "servings_to_make": round(f * lib[rid]["servings"], 1), "batch": rid in batch,
+                        "cook_minutes": lib[rid].get("cook_minutes") or 0} for rid, f in used.items()]
+    bake = plan.get("bake_day", 6)
+    plan["cook_minutes"] = {ds: (0 if date.fromisoformat(ds).weekday() == bake else _fresh_minutes(slots, lib, batch))
+                            for ds, slots in plan["meals"].items()}
+
+
 def assemble(user_id, week_start, choice, prefs):
     """Turn Claude's slot choices into a stored plan with portions, scales and groceries."""
     hh = _household(user_id)
@@ -136,20 +231,21 @@ def assemble(user_id, week_start, choice, prefs):
                 continue
             r = lib[rid]
             meals[ds][meal] = {"recipe_id": rid, "title": r["title"], "portions": _portions(members, r, meal, ds, cache)}
-    used = {}
-    for slots in meals.values():
-        for slot in slots.values():
-            if slot:
-                used[slot["recipe_id"]] = used.get(slot["recipe_id"], 0) + sum(
-                    p["fraction"] for p in slot["portions"].values())
+    batch = [refs.get(str(b)) if str(b) in refs else (int(b) if str(b).isdigit() else None)
+             for b in (choice.get("batch") or [])]
     plan = {
         "meals": meals,
-        "recipes": [{"id": rid, "title": lib[rid]["title"], "scale": round(f, 2),
-                     "servings_to_make": round(f * lib[rid]["servings"], 1)} for rid, f in used.items()],
+        "batch": [b for b in batch if b in lib] if choice.get("batch") is not None else None,
         "notes": str(choice.get("notes") or "")[:1000],
         "members": [{"user_id": m["google_id"], "name": (m.get("name") or "").split(" ")[0]} for m in members],
         "bake_day": prefs["bake_day"],
     }
+    _recompute(plan, lib)
+    over = [f"{DAY_NAMES[date.fromisoformat(ds).weekday()].title()} ({mins} min)"
+            for ds, mins in plan["cook_minutes"].items() if mins > COOK_CAP]
+    if over:
+        plan["notes"] = (plan["notes"] + f" Over the {COOK_CAP}-minute cooking limit: {', '.join(over)}. "
+                         "Swap a fresh dish for a batch one on those days.").strip()
     prep = [{"title": str(p.get("title") or "")[:120], "detail": str(p.get("detail") or "")[:600],
              "minutes": int(p.get("minutes") or 0) if str(p.get("minutes") or "0").isdigit() else 0}
             for p in (choice.get("prep") or []) if isinstance(p, dict) and p.get("title")][:30]
@@ -183,12 +279,16 @@ def planning_context(user_id, week_start, notes=""):
     for i, ds in enumerate(_week_dates(week_start)):
         ev = f" (planned: {', '.join(sorted(events[ds]))})" if ds in events else ""
         lines.append(f"- {DAY_NAMES[i]} {ds}{ev}")
-    lib = db.list_recipes(hh)
+    routine = [it["name"] for it in prefs["routine"]]
+    if routine:
+        lines.append(f"ALSO EATEN MOST DAYS, NOT FOR YOU TO PLAN: {', '.join(routine)}")
+    lib = [r for r in db.list_recipes(hh) if not r.get("estimated")]
     lines.append(f"RECIPE LIBRARY ({len(lib)}):")
     for r in lib:
         ps = recipes.per_serving(r)
         ings = ", ".join(i["name"] for i in r["ingredients"][:12])
-        lines.append(f"- id {r['id']}: {r['title']} [{', '.join(r['tags'])}] serves {r['servings']:g}, per serving "
+        mins = f"{r.get('cook_minutes')} min" if r.get("cook_minutes") else "time unknown"
+        lines.append(f"- id {r['id']}: {r['title']} [{', '.join(r['tags'])}] {mins}, serves {r['servings']:g}, per serving "
                      f"{ps['calories']} cal / {ps['protein']} g protein / {ps['fiber']} g fiber. Ingredients: {ings}")
     return "\n".join(lines)
 
@@ -197,7 +297,8 @@ async def generate(user_id, week_start=None, notes=""):
     import meal_engine
     week_start = week_start_of(week_start or get_user_today(user_id))
     context = planning_context(user_id, week_start, notes)
-    choice = await meal_engine.generate_week_plan(context, len(db.list_recipes(_household(user_id))))
+    lib_size = len([r for r in db.list_recipes(_household(user_id)) if not r.get("estimated")])
+    choice = await meal_engine.generate_week_plan(context, lib_size)
     if not isinstance(choice, dict) or not choice.get("meals"):
         raise ToolError("Couldn't make a plan this time. Try again.")
     return assemble(user_id, week_start, choice, get_prefs(user_id))
@@ -229,16 +330,27 @@ def get_plan(user_id, week_start=None):
             out["meals"][meal] = {"recipe_id": r["id"], "title": r["title"], "my_portion": mine,
                                   "weighed": bool(r["cooked_weight_g"]),
                                   "logged": f"recipe:{r['id']}:{meal}" in refs}
+        out["cook_minutes"] = (stored["plan"].get("cook_minutes") or {}).get(ds, 0)
         days.append(out)
     return {"week_start": week_start, "plan": {"days": days, "recipes": stored["plan"]["recipes"],
+                                               "cook_cap": COOK_CAP,
                                                "notes": stored["plan"].get("notes", ""),
                                                "members": stored["plan"].get("members", []),
                                                "bake_day": stored["plan"].get("bake_day", 6)},
             "grocery": stored["grocery"], "prep": stored["prep"], "prefs": get_prefs(user_id)}
 
 
-def _stored(user_id, week_start):
-    stored = db.get_meal_plan(_household(user_id), week_start_of(week_start))
+def _stored(user_id, week_start, create=False):
+    week_start = week_start_of(week_start)
+    stored = db.get_meal_plan(_household(user_id), week_start)
+    if not stored and create:
+        prefs = get_prefs(user_id)
+        members = db.get_household_members(user_id)
+        plan = {"meals": {ds: {m: None for m in prefs["meals"]} for ds in _week_dates(week_start)}, "batch": None,
+                "notes": "", "bake_day": prefs["bake_day"], "recipes": [], "cook_minutes": {},
+                "members": [{"user_id": m["google_id"], "name": (m.get("name") or "").split(" ")[0]} for m in members]}
+        db.save_meal_plan(_household(user_id), week_start, plan, [], [])
+        stored = db.get_meal_plan(_household(user_id), week_start)
     if not stored:
         raise ToolError("No meal plan for that week yet.")
     return stored
@@ -248,7 +360,7 @@ def set_slot(user_id, day, meal, recipe_id=None):
     """Change one meal in the plan (None = eating out / skip). Rebuilds the grocery list."""
     hh = _household(user_id)
     week_start = week_start_of(day)
-    stored = _stored(user_id, week_start)
+    stored = _stored(user_id, week_start, create=True)
     if day not in stored["plan"]["meals"] or meal not in MEALS:
         raise ToolError("Unknown day or meal.")
     if recipe_id is None:
@@ -260,6 +372,7 @@ def set_slot(user_id, day, meal, recipe_id=None):
         members = db.get_household_members(user_id)
         stored["plan"]["meals"][day][meal] = {"recipe_id": r["id"], "title": r["title"],
                                               "portions": _portions(members, r, meal, day)}
+    _recompute(stored["plan"], {r["id"]: r for r in db.list_recipes(hh)})
     grocery = build_grocery(user_id, stored["plan"], stored["grocery"])
     db.save_meal_plan(hh, week_start, stored["plan"], grocery, stored["prep"])
     return get_plan(user_id, week_start)
@@ -281,12 +394,118 @@ def check_grocery(user_id, week_start, name, checked):
 
 def log_planned_meal(user_id, day, meal):
     """Log this user's portion of a planned meal: by grams if the dish was weighed, else servings."""
-    plan = get_plan(user_id, day)
-    d = next((x for x in (plan["plan"] or {}).get("days", []) if x["date"] == day), None)
-    slot = (d or {}).get("meals", {}).get(meal)
-    if not slot:
+    d = get_day(user_id, day)
+    slot = next((x for x in d["items"] if x["kind"] == "meal" and x["meal"] == meal), None)
+    if not slot or not slot.get("recipe"):
         raise ToolError("Nothing planned for that meal.")
+    slot = {"recipe_id": slot["recipe"]["id"], "my_portion": slot["portion"]}
     p = slot["my_portion"]
     if p.get("grams"):
         return recipes.log_recipe_portion(user_id, slot["recipe_id"], grams=p["grams"], date=day, meal=meal)
     return recipes.log_recipe_portion(user_id, slot["recipe_id"], servings=max(0.1, p["servings"]), date=day, meal=meal)
+
+
+# ── The day plan (Today screen) ─────────────────
+
+def get_day(user_id, day=None):
+    """One person's day: routine items and planned meals in order, what's logged, and portions.
+
+    Portions of meals not yet eaten share what's left of the day's budget after everything
+    logged and the routine items still to come, so an extra snack or a shake makes the rest
+    of the day's portions smaller (within 50%-140% of normal)."""
+    day = day or get_user_today(user_id)
+    hh = _household(user_id)
+    prefs = get_prefs(user_id)
+    lib = {r["id"]: r for r in db.list_recipes(hh)}
+    stored = db.get_meal_plan(hh, week_start_of(day))
+    plan = stored["plan"] if stored else None
+    slots = dict((plan or {}).get("meals", {}).get(day) or {})
+    for m in prefs["meals"]:
+        slots.setdefault(m, None)
+    wd = date.fromisoformat(day).weekday()
+    refs = db.get_meal_refs(user_id, day)
+    totals = db.get_food_log_totals(day, user_id)
+    budget = recipes.day_budget(user_id, day)
+    skipped = set((prefs.get("skips") or {}).get(day, []))
+
+    routine = []
+    for it in prefs["routine"]:
+        if wd not in it["days"]:
+            continue
+        routine.append({"kind": "routine", "key": _routine_ref(it), "when": it["when"], "label": WHEN_LABEL[it["when"]],
+                        "name": it["name"], "calories": it["calories"], "protein": it["protein"], "fiber": it["fiber"],
+                        "logged": _routine_ref(it) in refs, "skipped": it["name"] in skipped})
+    routine_planned = sum(r["calories"] for r in routine if not r["skipped"])
+    routine_to_come = sum(r["calories"] for r in routine if not r["skipped"] and not r["logged"])
+
+    def meal_logged(m):
+        return any(x.startswith("recipe:") and x.endswith(":" + m) for x in refs)
+
+    meals = [m for m in MEALS if m in slots]
+    share = {m: recipes.MEAL_SHARE[m] for m in meals}
+    open_meals = [m for m in meals if not meal_logged(m)]
+    base = max(budget - routine_planned, 0)
+    left = budget - totals["calories"] - routine_to_come
+    normal = {m: base * share[m] / (sum(share.values()) or 1) for m in meals}
+    target = {}
+    for m in meals:
+        t = left * share[m] / (sum(share[x] for x in open_meals) or 1) if m in open_meals else normal[m]
+        target[m] = max(0.5 * normal[m], min(t, 1.4 * normal[m]))
+
+    batch = _batch_ids(plan or {"batch": None}, lib)
+    bake_day = wd == prefs["bake_day"] if not plan else wd == plan.get("bake_day", 6)
+    members = [x for x in db.get_household_members(user_id) if x["google_id"] != user_id]
+    items = []
+    for m in meals:
+        sl = slots.get(m)
+        r = lib.get(sl["recipe_id"]) if sl else None
+        row = {"kind": "meal", "key": m, "meal": m, "label": m.title(), "logged": meal_logged(m),
+               "target": round(target[m]), "recipe": None, "portion": None, "others": []}
+        if r:
+            row["recipe"] = {**recipes.summary(r), "batch": r["id"] in batch}
+            row["portion"] = recipes.portion_for(r, target[m])
+            row["others"] = [{"name": (x.get("name") or "").split(" ")[0],
+                              **recipes.portion_for(r, recipes.meal_target(x["google_id"], m, day))} for x in members]
+        items.append(row)
+    pos = {k: i for i, k in enumerate(DAY_ORDER)}
+    items = sorted(routine + items, key=lambda x: pos[x["when"] if x["kind"] == "routine" else x["meal"]])
+    fresh = 0 if bake_day else _fresh_minutes(slots, lib, batch)
+    return {"date": day, "budget": budget, "eaten": totals, "left": round(budget - totals["calories"]),
+            "items": items, "cook_minutes": fresh, "cook_cap": COOK_CAP, "bake_day": bake_day,
+            "has_plan": bool(plan and any(slots.values())), "library_size": len(lib),
+            "usable_recipes": len([r for r in lib.values() if not r.get("estimated")])}
+
+
+def meal_options(user_id, day, meal, limit=3):
+    """Other recipes from the library that suit a meal slot and fit the day's cooking limit."""
+    if meal not in MEALS:
+        raise ToolError("Unknown meal.")
+    d = get_day(user_id, day)
+    hh = _household(user_id)
+    lib = {r["id"]: r for r in db.list_recipes(hh)}
+    stored = db.get_meal_plan(hh, week_start_of(day))
+    batch = _batch_ids(stored["plan"] if stored else {"batch": None}, lib)
+    slot = next((x for x in d["items"] if x["kind"] == "meal" and x["meal"] == meal), None)
+    current = (slot or {}).get("recipe") or {}
+    target = (slot or {}).get("target") or recipes.meal_target(user_id, meal, day)
+    others = {x["recipe"]["id"]: x["recipe"] for x in d["items"] if x["kind"] == "meal" and x.get("recipe")
+              and x["meal"] != meal}
+    used = sum(r["cook_minutes"] for rid, r in others.items() if not r["batch"])
+    room = None if d["bake_day"] else COOK_CAP - used
+    meal_tags = {"breakfast", "lunch", "dinner", "snack"}
+    picks = []
+    for r in lib.values():
+        if r.get("estimated") or r["id"] == current.get("id"):
+            continue
+        tags = set(r["tags"])
+        fits_meal = meal in tags or not (tags & meal_tags) or (meal == "snack" and tags & {"light", "dessert"})
+        if not fits_meal:
+            continue
+        mins = 0 if r["id"] in batch or recipes.is_batch(r) else (r.get("cook_minutes") or 0)
+        if room is not None and mins > room:
+            continue
+        protein_density = r["protein"] / r["calories"] if r["calories"] else 0
+        picks.append(((meal in tags), protein_density, r, mins))
+    picks.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return {"options": [{**recipes.summary(r), "minutes_today": mins, "portion": recipes.portion_for(r, target)}
+                        for _, _, r, mins in picks[:limit]], "cook_room": room}

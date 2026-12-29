@@ -94,6 +94,41 @@ async def _call_claude_vision(image_b64: str, media_type: str, prompt: str, max_
         return _reply_text(resp.json())
 
 
+def _plan_context(user_id, plan_date):
+    """TODAY'S PLAN and RECIPE LIBRARY sections for the chat prompt."""
+    import planner
+    import recipes
+    try:
+        d = planner.get_day(user_id, str(plan_date))
+    except Exception:
+        logger.exception("day plan for chat failed")
+        return "", ""
+    lines = [f"TODAY'S PLAN ({d['date']}), cooking {d['cook_minutes']}/{d['cook_cap']} min:"]
+    for it in d["items"]:
+        state = "logged" if it["logged"] else ("skipped" if it.get("skipped") else "to come")
+        if it["kind"] == "routine":
+            lines.append(f"- ROUTINE {it['label']}: {it['name']} ({it['calories']} cal) [{state}]")
+        elif it.get("recipe"):
+            p = it["portion"]
+            lines.append(f"- {it['label']}: {it['recipe']['title']} (recipe {it['recipe']['id']}), your portion "
+                         f"{p['calories']} cal / {p['protein']} g protein [{state}]")
+        else:
+            lines.append(f"- {it['label']}: nothing planned [{state}]")
+    lib = [r for r in db_list_recipes(user_id) if not r.get("estimated")][:120]
+    lib_lines = [f"RECIPE LIBRARY ({len(lib)}):"] + [
+        f"- {r['id']}: {r['title']} [{', '.join(r['tags'])}] {r.get('cook_minutes') or '?'} min, "
+        f"{recipes.per_serving(r)['calories']} cal/serving, {recipes.per_serving(r)['protein']} g protein"
+        for r in lib]
+    if not lib:
+        lib_lines.append("(empty: the user hasn't added recipes yet)")
+    return "\n".join(lines), "\n".join(lib_lines)
+
+
+def db_list_recipes(user_id):
+    import db
+    return db.list_recipes(db.get_fridge_id(user_id))
+
+
 def week_context(user_id, plan_date):
     """Plain-text summary of the week for prompts: deficit so far, budgets ahead, events."""
     try:
@@ -170,6 +205,8 @@ async def process_chat_message(user_id: str, message: str, plan_date: Optional[d
                      "There's no real 'cleanse'; a lighter day pays back the week. A 1-3 lb jump on the "
                      "scale today is water, not fat.") if _morning_after(user_id, plan_date) else ""
 
+    plan_text, library_text = _plan_context(user_id, plan_date)
+
     system_prompt = f"""You are a personal dietician assistant for {user['name']}.
 
 TODAY'S CALORIE BUDGET: {budget} cal (from the weekly 3,500 cal deficit goal, includes activity), {user['protein_target']}g protein, {user['fiber_target']}g fiber
@@ -179,8 +216,9 @@ REMAINING: ~{remaining_cal} cal, ~{remaining_prot}g protein, ~{remaining_fiber}g
 {week_context(user_id, plan_date)}
 GOAL: lose 1 lb a week (3,500 cal weekly deficit) without giving up normal life. Over budget one day is fine: the
 other days of the week make up for it. Today's date: {plan_date.isoformat()} ({plan_date.strftime('%A')}).
-FRIDGE INVENTORY (prioritize these ingredients): {fridge_desc}
-CUISINE PREFERENCE: {CUISINE_PREFERENCE}
+{plan_text}
+{library_text}
+FRIDGE INVENTORY: {fridge_desc}
 
 You handle these types of messages:
 
@@ -188,11 +226,24 @@ TYPE 1 - FOOD LOGGING: The user describes what they ate.
 Examples: "had eggs and toast", "protein shake", "2 rotis with dal", "chicken salad for lunch"
 For these, respond with ONLY this JSON (no other text):
 {{"type": "log", "description": "short food name, under 50 chars", "calories": 450, "protein": 35, "fiber": 5, "carbs": 40, "fat": 15}}
+If it is one of the ROUTINE items in TODAY'S PLAN (e.g. "had my shake"), respond {{"type": "log", "routine": "exact routine item name"}} instead.
+If it is a planned meal from TODAY'S PLAN eaten as planned (e.g. "had the lunch"), respond {{"type": "log", "meal": "lunch"}} instead.
 
 TYPE 2 - MEAL IDEAS: The user asks for food suggestions.
-Examples: "what should I make for dinner?", "lunch ideas", "need a high protein snack", "what can I cook?"
+Examples: "what should I make for dinner?", "lunch ideas", "need a high protein snack"
 For these, respond with ONLY this JSON (no other text):
-{{"type": "suggest", "message": "your conversational response with 2-3 meal suggestions, include estimated cal/protein/fiber for each, keep it concise and practical, under 30 min cook time each. When the user specifies servings, scale quantities accordingly. Strongly prefer ingredients currently in the fridge."}}
+{{"type": "suggest", "message": "one short sentence", "recipe_ids": [12, 7]}}
+Pick 1-3 recipe ids from RECIPE LIBRARY; the app shows them as cards with the user's portion. Only if the
+library has nothing suitable, leave recipe_ids empty and give 2-3 short ideas in the message (one line each).
+
+TYPE 5 - CHANGE THE PLAN: The user wants a different dish for a planned meal ("something lighter for dinner",
+"swap lunch for the egg salad", "we're eating out tonight").
+Respond {{"type": "swap", "date": "YYYY-MM-DD", "meal": "dinner", "recipe_id": 12, "message": "one short sentence"}}
+using a RECIPE LIBRARY id, or "recipe_id": null for eating out / skipping that meal.
+
+TYPE 6 - SHOW A DAY: The user asks for a day's plan ("meal plan for tomorrow", "what's for dinner Friday").
+Respond {{"type": "show_day", "date": "YYYY-MM-DD", "message": "one short sentence"}}. The app shows that day's
+meal sections. If there's no plan yet, say so and suggest "Plan my week" on the Week tab.
 
 TYPE 4 - PLANNING AN EVENT: The user mentions plans ahead that mean eating or drinking more on a day.
 Examples: "drinks on Friday", "we're going out for dinner Saturday", "party tomorrow night"
@@ -203,14 +254,14 @@ calories is the EXTRA above a normal day: ~450 for 2-3 drinks, ~800 for a night 
 TYPE 3 - GENERAL CHAT: Questions about nutrition, progress, or anything else.
 Examples: "how am I doing today?", "am I getting enough protein?", "what foods are high in fiber?"
 For these, respond with ONLY this JSON (no other text):
-{{"type": "chat", "message": "your helpful response"}}
+{{"type": "chat", "message": "your helpful response, under 80 words, no long lists unless asked"}}
 
 RULES:
 - For logging, be realistic with portion estimates. A typical home-cooked serving, not restaurant sized.
 - Keep the description concise — just the food name and key details, under 50 characters.
-- For suggestions, prioritize fridge ingredients when available. Always include fiber-rich options.
-- Protein shake = 100 cal, 25g protein, 0g fiber.
-- Keep suggestions under 30 minutes cooking time.
+- Keep every message short and easy to read on a phone. Never write a whole day's menu as text.
+- Weekdays allow at most 60 minutes of cooking in total (the cook/bake day doesn't count).
+- Protein shake = 100 cal, 25g protein, 0g fiber, unless the routine says otherwise.
 - Always respond with valid JSON only, no markdown fences, no extra text."""
 
     history = get_recent_chat(user_id, str(plan_date))
@@ -459,22 +510,31 @@ Return ONLY valid JSON:
 
 # ── Recipe import ───────────────────────────────
 
-RECIPE_SCHEMA_PROMPT = """Turn this recipe into JSON for a calorie-tracking recipe library. Respond with ONLY
-this JSON (no markdown fences, no extra text):
-{"title": "...", "source": "creator or site name, plus the link if given", "servings": 4,
- "ingredients": [{"name": "rolled oats", "amount": "45 g", "grams": 45, "aisle": "grains",
-                  "calories": 170, "protein": 6, "fiber": 4.5}],
- "steps": ["..."], "tags": ["breakfast", "high-protein"], "notes": "storage, oven temp, swaps"}
+RECIPE_SCHEMA_PROMPT = """Turn the recipe(s) in the input into JSON for a calorie-tracking recipe library. The
+input may hold one recipe or several (pasted captions, cookbook pages). Respond with ONLY this JSON (no markdown
+fences, no extra text):
+{"recipes": [
+ {"title": "...", "source": "creator or site name", "servings": 4, "cook_minutes": 45, "amounts_given": true,
+  "ingredients": [{"name": "rolled oats", "amount": "45 g", "grams": 45, "aisle": "grains",
+                   "calories": 170, "protein": 6, "fiber": 4.5}],
+  "steps": ["..."], "tags": ["breakfast", "high-protein"], "notes": "storage, oven temp, swaps"}
+]}
 
 Rules:
+- Strip emojis from titles and ingredient names.
+- cook_minutes: total time from starting to eating, including oven time (a 40-minute bake with 10 minutes of
+  chopping is 50). No-cook dishes (shakes, overnight oats, salads from ready ingredients) are their prep time, 0-10.
+- amounts_given: true if the input states quantities for the main ingredients; false if you had to guess them
+  (still give your best estimate).
 - grams: weight of the ingredient as used (convert cups, spoons, pieces and ml to grams).
 - calories/protein/fiber: for that ingredient amount, from standard nutrition data (USDA-style). Be accurate;
   these numbers set people's portions. If the recipe states nutrition, make the totals agree with it.
 - aisle: one of produce, protein, dairy, grains, bakery, pantry, spices, frozen, other.
 - tags: only from breakfast, lunch, dinner, snack, bake, batch, sheet-pan, high-protein, high-fiber, light,
-  vegetarian, chicken, fish, goat, egg, dessert.
+  vegetarian, chicken, fish, goat, egg, dessert. Use bake/batch for dishes made in bulk that keep 3-4 days.
 - servings: as stated; otherwise your best estimate.
-- If there is no recipe in the input, respond {"error": "short reason"}."""
+- Skip anything that isn't a recipe (intros, tips, indexes). A recipe cut off at the end of the input: skip it.
+- If there is no recipe in the input, respond {"recipes": [], "error": "short reason"}."""
 
 
 def _parse_recipe_json(raw):
@@ -485,15 +545,33 @@ def _parse_recipe_json(raw):
     return json.loads(cleaned[start:end + 1])
 
 
-async def extract_recipe(text: str = "", image_b64: str = "", media_type: str = "") -> dict:
-    """A recipe draft (not saved) from pasted text, page text or a photo/screenshot."""
+def _drafts(data):
+    """List of recipe drafts from a reply, with estimated set when amounts were guessed."""
+    items = data.get("recipes") if isinstance(data.get("recipes"), list) else ([data] if data.get("title") else [])
+    out = []
+    for d in items:
+        if isinstance(d, dict) and d.get("title"):
+            d["estimated"] = d.get("amounts_given") is False
+            out.append(d)
+    return out
+
+
+async def extract_recipes(text: str = "", image_b64: str = "", media_type: str = "") -> dict:
+    """Recipe drafts (not saved) from pasted text, page text or a photo: {"recipes": [...], "error": ...}."""
     if image_b64:
         raw = await _call_claude_vision(image_b64, media_type, RECIPE_SCHEMA_PROMPT
                                         + "\n\nThe recipe is in the image (a screenshot, card or cookbook page).",
                                         max_tokens=4000)
     else:
-        raw = await _call_claude(text[:24000], system=RECIPE_SCHEMA_PROMPT, max_tokens=4000, timeout=120)
-    return _parse_recipe_json(raw)
+        raw = await _call_claude(text[:30000], system=RECIPE_SCHEMA_PROMPT, max_tokens=12000, timeout=240)
+    data = _parse_recipe_json(raw)
+    return {"recipes": _drafts(data), "error": data.get("error")}
+
+
+async def extract_recipe(text: str = "", image_b64: str = "", media_type: str = "") -> dict:
+    """The first recipe draft, or {"error": ...}."""
+    out = await extract_recipes(text, image_b64, media_type)
+    return out["recipes"][0] if out["recipes"] else {"error": out.get("error") or "No recipe found."}
 
 
 # ── Weekly meal plan ────────────────────────────
@@ -503,14 +581,20 @@ feeling deprived. They cook mostly once a week (the cook/bake day) and eat toget
 portion from their own calorie budget, so you only choose WHICH dish goes in each meal slot.
 
 Respond with ONLY this JSON (no markdown fences, no extra text):
-{"meals": {"monday": {"breakfast": 12, "lunch": 7, "dinner": 9}, "tuesday": {...}, ... "sunday": {...}},
+{"meals": {"monday": {"lunch": 7, "dinner": 9}, "tuesday": {...}, ... "sunday": {...}},
+ "batch": [7, 9],
  "prep": [{"title": "Bake the chicken traybake", "detail": "what to do, oven temp, what can share the oven",
            "minutes": 45}],
  "new_recipes": [],
  "notes": "one or two sentences on the plan"}
 
 Rules:
-- Use recipe ids from the library. Use 3-5 different dishes in the week and repeat them: batch cooking.
+- Plan exactly the meals listed under MEALS TO PLAN for every day.
+- "batch": ids of the dishes made in bulk on the cook day and eaten as leftovers. Every other dish is cooked fresh
+  on the day it's eaten and costs its cook_minutes that day.
+- COOKING LIMIT: fresh cooking on any day except the cook day must total at most {cap} minutes (each recipe's
+  minutes are in the library). Lean on batch dishes and quick recipes (shakes, overnight oats, salads) to fit.
+- Use recipe ids from the library. Use 3-6 different dishes in the week and repeat them.
   Prefer dishes that share ingredients so the grocery list stays short.
 - Put bakes and batch dishes on the cook day's prep. Cooked food keeps about 4 days in the fridge: in the prep
   steps, say which portions to freeze for later in the week (Thursday on), or suggest a short midweek top-up.
@@ -523,12 +607,15 @@ Rules:
   New recipe format: {"ref": "new1", "title": "...", "servings": 4,
    "ingredients": [{"name": "...", "amount": "...", "grams": 0, "aisle": "produce|protein|dairy|grains|bakery|pantry|spices|frozen|other",
                     "calories": 0, "protein": 0, "fiber": 0}],
-   "steps": ["..."], "tags": ["dinner", "bake", "high-protein"]}
+   "steps": ["..."], "tags": ["dinner", "bake", "high-protein"], "cook_minutes": 30}
   Give accurate per-ingredient calories/protein/fiber (standard nutrition data)."""
+
+
+COOK_CAP_MINUTES = 60
 
 
 async def generate_week_plan(context: str, library_size: int) -> dict:
     need = 4
-    prompt = WEEK_PLAN_PROMPT.replace("{need}", str(need))
+    prompt = WEEK_PLAN_PROMPT.replace("{need}", str(need)).replace("{cap}", str(COOK_CAP_MINUTES))
     raw = await _call_claude(context, system=prompt, max_tokens=8000 if library_size < need else 3000, timeout=180)
     return _parse_recipe_json(raw)
