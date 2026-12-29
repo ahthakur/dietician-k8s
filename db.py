@@ -21,6 +21,12 @@ def get_conn():
 
 def init_db():
     conn = get_conn()
+    # An older meal_plans table (one row per date and slot, unused since) blocks the new one:
+    # keep its rows under another name.
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(meal_plans)")]
+    if cols and "household_id" not in cols:
+        conn.execute("ALTER TABLE meal_plans RENAME TO meal_plans_legacy")
+        conn.commit()
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS fridge_items (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

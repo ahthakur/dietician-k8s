@@ -61,3 +61,18 @@ def test_turns_start_with_user_and_merge_repeats():
     turns = meal_engine._as_turns([{"role": "assistant", "content": "hi"}, {"role": "user", "content": "a"},
                                    {"role": "user", "content": "b"}], "c")
     assert turns == [{"role": "user", "content": "a\nb\nc"}]
+
+
+def test_reply_text_skips_thinking_block():
+    from meal_engine import _reply_text
+    data = {"content": [{"type": "thinking", "thinking": "", "signature": "x"},
+                        {"type": "text", "text": '{"type": "chat", "message": "hi"}'}],
+            "stop_reason": "end_turn"}
+    assert _reply_text(data) == '{"type": "chat", "message": "hi"}'
+
+
+def test_reply_text_without_text_raises():
+    import pytest
+    from meal_engine import _reply_text
+    with pytest.raises(ValueError):
+        _reply_text({"content": [{"type": "thinking", "thinking": ""}], "stop_reason": "max_tokens"})

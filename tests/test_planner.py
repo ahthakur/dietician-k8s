@@ -124,3 +124,19 @@ def test_plan_routes(client, household, monkeypatch):
     assert client.put("/api/plan/slot", json={"date": week, "meal": "lunch", "recipe_id": None}).json()["plan"]["days"][0]["meals"]["lunch"] is None
     assert client.put("/api/plan/prefs", json={"bake_day": 6, "foods": "veg"}).json()["foods"] == "veg"
     assert client.post("/api/plan/log", json={"date": week, "meal": "lunch"}).status_code == 400
+
+
+def test_init_db_moves_old_meal_plans_table(tmp_path, monkeypatch):
+    import sqlite3
+    import db
+    path = str(tmp_path / "old.db")
+    c = sqlite3.connect(path)
+    c.execute("CREATE TABLE meal_plans (id INTEGER PRIMARY KEY, plan_date TEXT, meal_slot TEXT, recipe_json TEXT)")
+    c.execute("INSERT INTO meal_plans (plan_date, meal_slot, recipe_json) VALUES ('2026-01-01', 'dinner', '{}')")
+    c.commit(); c.close()
+    monkeypatch.setattr(db, "DB_PATH", path)
+    db.init_db()
+    db.init_db()  # second start is a no-op
+    c = sqlite3.connect(path)
+    assert "household_id" in [r[1] for r in c.execute("PRAGMA table_info(meal_plans)")]
+    assert c.execute("SELECT count(*) FROM meal_plans_legacy").fetchone()[0] == 1

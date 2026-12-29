@@ -46,6 +46,14 @@ def _as_turns(history, prompt):
     return turns
 
 
+def _reply_text(data):
+    """The reply's text. The model may put a thinking block before the text block."""
+    text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+    if not text.strip():
+        raise ValueError(f"Claude returned no text (stop_reason: {data.get('stop_reason')})")
+    return text
+
+
 async def _call_claude(prompt: str, system: str = "", max_tokens: int = 1500, history=None, timeout: float = 60) -> str:
     headers = {
         "Content-Type": "application/json",
@@ -59,8 +67,7 @@ async def _call_claude(prompt: str, system: str = "", max_tokens: int = 1500, hi
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(API_URL, json=body, headers=headers)
         resp.raise_for_status()
-        data = resp.json()
-        return data["content"][0]["text"]
+        return _reply_text(resp.json())
 
 
 async def _call_claude_vision(image_b64: str, media_type: str, prompt: str, max_tokens: int = 2000) -> str:
@@ -79,8 +86,7 @@ async def _call_claude_vision(image_b64: str, media_type: str, prompt: str, max_
     async with httpx.AsyncClient(timeout=60) as client:
         resp = await client.post(API_URL, json=body, headers=headers)
         resp.raise_for_status()
-        data = resp.json()
-        return data["content"][0]["text"]
+        return _reply_text(resp.json())
 
 
 def week_context(user_id, plan_date):
