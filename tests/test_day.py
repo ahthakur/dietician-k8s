@@ -202,3 +202,11 @@ def test_chat_swaps_shows_day_and_suggests_cards(client, claude, day):
     replies.append(json.dumps({"type": "suggest", "message": "Try these.", "recipe_ids": [oats, 9999]}))
     r = client.post("/api/chat", json={"message": "snack idea", "date": today}).json()
     assert [c["id"] for c in r["recipes"]] == [oats] and r["recipes"][0]["portion"]["calories"] > 0
+
+
+def test_breakfast_recipes_are_offered_as_snacks(day):
+    today = day[0]
+    pot = recipes.save_recipe("alice", {**OATS, "title": "Chia pot", "cook_minutes": 5, "tags": ["breakfast"]})["id"]
+    ids = [o["id"] for o in planner.meal_options("alice", today, "snack", limit=5)["options"]]
+    assert pot in ids
+    assert pot not in [o["id"] for o in planner.meal_options("alice", today, "dinner", limit=5)["options"]]

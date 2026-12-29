@@ -283,7 +283,7 @@ def planning_context(user_id, week_start, notes=""):
     if routine:
         lines.append(f"ALSO EATEN MOST DAYS, NOT FOR YOU TO PLAN: {', '.join(routine)}")
     lib = [r for r in db.list_recipes(hh) if not r.get("estimated")]
-    lines.append(f"RECIPE LIBRARY ({len(lib)}):")
+    lines.append(f"RECIPE LIBRARY ({len(lib)}): recipes tagged breakfast also work as a snack (the app sizes the portion).")
     for r in lib:
         ps = recipes.per_serving(r)
         ings = ", ".join(i["name"] for i in r["ingredients"][:12])
@@ -498,7 +498,8 @@ def meal_options(user_id, day, meal, limit=3):
         if r.get("estimated") or r["id"] == current.get("id"):
             continue
         tags = set(r["tags"])
-        fits_meal = meal in tags or not (tags & meal_tags) or (meal == "snack" and tags & {"light", "dessert"})
+        # Breakfast dishes (chia pots, wraps) double as snacks, for people who don't plan a breakfast.
+        fits_meal = meal in tags or not (tags & meal_tags) or (meal == "snack" and tags & {"light", "dessert", "breakfast"})
         if not fits_meal:
             continue
         mins = 0 if r["id"] in batch or recipes.is_batch(r) else (r.get("cook_minutes") or 0)
