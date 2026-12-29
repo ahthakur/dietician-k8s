@@ -1535,9 +1535,9 @@ const textOnly=urls.length?v.replace(/https?:\/\/[^\s<>"')]+/g,'').trim().length
 S.importing=true;
 if(urls.length&&textOnly){
 S.importLog=urls.map(u=>({url:u,label:u.replace(/^https?:\/\/(www\.)?/,'').replace(/^mealfinder\.app\/recipes\//,'').slice(0,70),status:'waiting'}));ta.value='';render();
-let next=0;const worker=async()=>{while(next<S.importLog.length){const x=S.importLog[next++];x.status='working';render();
+const queue=[...S.importLog];let next=0;const worker=async()=>{while(next<queue.length){const x=queue[next++];x.status='working';render();
 try{const r=await apiJ("/api/recipes/import-save",{method:"POST",body:JSON.stringify({url:x.url})});const f=r.results[0]||{};Object.assign(x,{status:f.status||'failed',title:f.title,id:f.id,error:f.error});
-r.results.slice(1).forEach(e=>S.importLog.push({...e,label:e.title}))}catch(e){x.status='failed';x.error=errText(e)}render()}};
+S.importLog.splice(S.importLog.indexOf(x)+1,0,...r.results.slice(1).map(e=>({...e,label:e.title})))}catch(e){x.status='failed';x.error=errText(e)}render()}};
 await Promise.all([worker(),worker()])}
 else{S.importLog=[{label:'Pasted text',status:'working'}];render();
 try{const r=await apiJ("/api/recipes/import-save",{method:"POST",body:JSON.stringify({text:v})});S.importLog=r.results.map(e=>({...e,label:e.title}));ta.value=''}catch(e){S.importLog=[{label:'Pasted text',status:'failed',error:errText(e)}]}}
