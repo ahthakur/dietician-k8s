@@ -285,6 +285,11 @@ body{font-family:'DM Sans',sans-serif;background:rgb(var(--bg));color:#fff;min-h
 .pi.pdone .row-title{color:rgba(255,255,255,0.55)}
 .pi-head{display:flex;align-items:center;gap:12px;padding:13px 14px;cursor:pointer}
 .pi-icon{width:34px;height:34px;border-radius:10px;background:rgba(255,255,255,0.06);display:flex;align-items:center;justify-content:center;font-size:17px;flex-shrink:0}
+.pi-icon img,.tl-thumb img{width:100%;height:100%;object-fit:cover;border-radius:inherit}
+.pi-icon{overflow:hidden}
+.tl-thumb{float:right;width:46px;height:46px;border-radius:10px;overflow:hidden;margin:0 0 4px 10px;background:rgba(255,255,255,0.06)}
+.keep-opt{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:10px 12px;margin-bottom:6px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);color:rgba(255,255,255,0.8);font-size:13px;cursor:pointer;font-family:'DM Sans',sans-serif}
+.keep-opt.on{border-color:#4ADE80;background:rgba(74,222,128,0.08);color:#fff}
 .pi-label{font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:rgba(255,255,255,0.42);margin-bottom:2px}
 .pi-right{font-size:13px;font-weight:700;color:rgba(255,255,255,0.8);text-align:right;white-space:nowrap}
 .pi-body{padding:0 14px 14px 60px;font-size:13px;color:rgba(255,255,255,0.7);line-height:1.55}
@@ -597,7 +602,7 @@ return h}
 
 function renderPlanItem(it,i,day){
 const open=S.open===it.key,today=getLocalDate();
-const icon=MEAL_ICON[it.kind==='routine'?it.when:it.meal]||'🍽️';
+const icon=it.image?`<img src="${esc(it.image)}" alt="" loading="lazy" onerror="this.replaceWith('${MEAL_ICON[it.kind==='routine'?it.when:it.meal]||'🍽️'}')">`:(MEAL_ICON[it.kind==='routine'?it.when:it.meal]||'🍽️');
 let title,right;
 if(it.kind==='routine'){title=esc(it.name);right=it.logged?'<span style="color:#4ADE80">✓</span>':it.skipped?'<span class="row-sub">Skipped</span>':`${fmtN(it.calories)} cal`}
 else if(it.had_instead&&it.had_instead.length){title='Had '+esc(it.had_instead.map(x=>x.description).join(', '));right='<span style="color:#4ADE80">✓</span>'}
@@ -663,6 +668,7 @@ const srcColor={chat:"#3B82F6",photo:"#FB923C",auto:"#A78BFA",manual:"#4ADE80",q
 h+=`<div class="tl-entry" style="--ec:${srcColor}">
 <div class="tl-dot" style="background:${srcColor};color:${srcColor}"></div>
 <div class="tl-content">
+${e.image?`<div class="tl-thumb"><img src="${esc(e.image)}" alt="" loading="lazy" onerror="this.parentElement.remove()"></div>`:''}
 <div class="tl-desc">${esc(e.description)}</div>
 <div class="tl-macros">
 <span>🔥 ${e.calories} cal</span>
@@ -1059,13 +1065,28 @@ async function snapPlate(e){const f=e.target.files?.[0];if(!f)return;
 toast("Analyzing your plate...","rgba(59,130,246,0.9)");
 const fd=new FormData();fd.append("file",f);
 try{const r=await apiFetch("/api/photo/food",{method:"POST",body:fd});const d=await r.json();
-if(d.analysis){showFoodReviewModal(d.analysis)}
+if(d.analysis){S.snapFile=f;showFoodReviewModal(d.analysis)}
 else{toast("Could not analyze photo","rgba(239,68,68,0.9)");reportClientError("snapPlate","no analysis in response")}
 }catch(err){const info=`${err.message||err} (${f.type||"unknown type"}, ${(f.size/1048576).toFixed(1)} MB)`;
 toast(`Photo analysis failed: ${err.message||err}`,"rgba(239,68,68,0.9)");reportClientError("snapPlate",info)}
 finally{e.target.value=""}}
 
-function showFoodReviewModal(a){
+// Where a snap-a-plate photo goes: a recipe (its picture from now on, and the planned meal is
+// marked eaten when it's on today's plan), a food by name (shown whenever it's logged), or nowhere.
+function keepPhotoOptions(a){const opts=[];const m=a.recipe_match;
+const planned=(S.day&&S.day.date===(S.logDate||getLocalDate())?S.day.items:[]).filter(x=>x.kind==='meal'&&x.recipe&&!x.logged);
+planned.forEach(x=>opts.push({key:'p'+x.meal,recipe:x.recipe.id,meal:x.meal,label:`${x.label}: ${x.recipe.title}`,sub:'Logs it as your '+x.meal+' and uses this as the recipe photo',hit:m&&m.id===x.recipe.id}));
+if(m&&!planned.some(x=>x.recipe.id===m.id))opts.unshift({key:'r'+m.id,recipe:m.id,label:m.title,sub:'Looks like this recipe: use as its photo',hit:true});
+opts.sort((x,y)=>(y.hit?1:0)-(x.hit?1:0));
+const food=(a.description||'').replace(/\s*\(.*$/,'').trim();
+if(food)opts.push({key:'food',food,label:`“${food}”`,sub:'Shown whenever you log it'});
+opts.push({key:'pick',label:'Another recipe…',sub:'Choose from your library'});
+opts.push({key:'none',label:"Don't keep the photo"});return opts}
+function keepPhotoHtml(a){S.keepOpts=keepPhotoOptions(a);if(!S.keepOpts.some(o=>o.key===S.keepSel))S.keepSel=S.keepOpts[0].key;
+const pick=S.keepSel==='pick';
+return `<div class="lbl" style="margin-top:14px">Keep this photo for</div>${S.keepOpts.map(o=>`<button class="keep-opt ${S.keepSel===o.key?'on':''}" onclick="S.keepSel='${o.key}';document.getElementById('keepPhoto').innerHTML=keepPhotoHtml(S.snapAnalysis)"><span style="flex:1"><b style="font-weight:600">${esc(o.label)}</b>${o.sub?`<div class="row-sub">${esc(o.sub)}</div>`:''}</span>${o.hit?'<span class="badge" style="background:rgba(74,222,128,0.14);color:#4ADE80">Match</span>':''}</button>`).join('')}
+${pick?`<select id="keepRecipe" style="margin-top:2px">${(S.recipes||[]).map(r=>`<option value="${r.id}">${esc(r.title)}</option>`).join('')}</select>`:''}`}
+function showFoodReviewModal(a){S.snapAnalysis=a;S.keepSel=null;if(!S.recipes)loadRecipes();
 const mc=document.getElementById("modalContainer");
 const itemsHtml=(a.items&&a.items.length)?`<div style="margin-bottom:12px;padding:10px 12px;background:rgba(255,255,255,0.04);border-radius:var(--radius-sm);border:1px solid rgba(255,255,255,0.06)">
 <div style="font-size:10px;text-transform:uppercase;letter-spacing:0.1em;color:rgba(255,255,255,0.3);margin-bottom:6px;font-weight:600">Assumed portions <span style="font-weight:400;text-transform:none;letter-spacing:0">(edit to correct)</span></div>
@@ -1081,6 +1102,7 @@ ${itemsHtml}
 <div style="flex:1"><label>Protein (g)</label><input id="foodProt" type="number" value="${a.estimated_protein||0}"></div>
 <div style="flex:1"><label>Fiber (g)</label><input id="foodFib" type="number" value="${a.estimated_fiber||0}"></div>
 </div>
+<div id="keepPhoto">${keepPhotoHtml(a)}</div>
 <button class="btn btn-green btn-full" style="margin-top:20px;font-size:16px;padding:14px" onclick="confirmFoodLog()">Log This Meal</button>
 <button class="btn btn-p btn-full" style="margin-top:8px" onclick="reEstimateFood()">Re-estimate</button>
 <button class="btn btn-g btn-full" style="margin-top:8px" onclick="closeModal()">Discard</button>
@@ -1107,8 +1129,15 @@ const cal=parseInt(document.getElementById("foodCal").value)||0;
 const prot=parseInt(document.getElementById("foodProt").value)||0;
 const fib=parseInt(document.getElementById("foodFib").value)||0;
 const logDate=S.logDate||getLocalDate();
+const keep=(S.keepOpts||[]).find(o=>o.key===S.keepSel)||{key:'none'};
+const keepRecipe=keep.key==='pick'?parseInt(document.getElementById('keepRecipe')?.value):keep.recipe;
+const file=S.snapFile;
 closeModal();
-try{await api("/api/food-log",{method:"POST",body:JSON.stringify({date:logDate,description:desc,calories:cal,protein:prot,fiber:fib,source:"photo"})});
+try{await api("/api/food-log",{method:"POST",body:JSON.stringify({date:logDate,description:desc,calories:cal,protein:prot,fiber:fib,source:"photo",meal:keep.meal||undefined})});
+if(file&&keep.key!=='none'){try{const fd=new FormData();fd.append("file",await shrinkPhoto(file),"photo.jpg");
+if(keepRecipe){await apiFetch(`/api/recipes/${keepRecipe}/photo`,{method:"POST",body:fd});loadRecipes()}
+else if(keep.food){fd.append("name",keep.food);await apiFetch("/api/food-photo",{method:"POST",body:fd})}}catch(e){toast("Logged, but the photo didn't save: "+errText(e),BAD)}}
+S.snapFile=null;
 S.chatMsgs.push({role:"bot",type:"log",content:`📸 ${desc} (${cal} cal, ${prot}g protein, ${fib}g fiber)`});
 toast(`Logged: ${desc}`,"rgba(74,222,128,0.9)");
 await loadToday();render()}catch(e){toast("Failed to save","rgba(239,68,68,0.9)")}}
@@ -1544,6 +1573,8 @@ async function swapSlot(date,meal,rid){closeModal();try{S.plan=await apiJ("/api/
 // ── Recipes tab ──────────────────────────────────────
 function renderAddRecipes(){
 let h=`<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><div class="row-title">Add recipes</div>${S.recipes&&S.recipes.length?`<span class="rb-more" onclick="S.showAdd=false;render()">Close</span>`:''}</div>
+<button class="btn btn-green btn-full" style="margin-bottom:12px" onclick="showWriteRecipe()">✍️ Write my own recipe</button>
+<div class="row-sub" style="margin-bottom:6px">Or paste links or recipe text:</div>
 <textarea class="textarea" id="recipeImport" placeholder="Paste recipe links (one or many) or recipe text. Several recipes in one paste is fine."></textarea>
 <div style="display:flex;gap:8px;margin-top:10px">
 <button class="btn btn-p" style="flex:2" onclick="importRecipe()" ${S.importing?'disabled':''}>${S.importing?'<span class="spin">⏳</span> Importing…':'Import'}</button>
@@ -1616,6 +1647,21 @@ return h}
 // Typing in search re-renders the tab: put the cursor back in the box.
 function renderRecipesKeepFocus(){const el=document.getElementById("rbSearch");const pos=el?el.selectionStart:0;render();const n=document.getElementById("rbSearch");if(n){n.focus();n.setSelectionRange(pos,pos)}}
 
+function showWriteRecipe(){
+document.getElementById("modalContainer").innerHTML=`<div class="modal-bg"><div class="modal">
+<h3>Write my own recipe</h3>
+<div class="row-sub" style="margin-bottom:10px">Write it the way you'd tell a friend, or tap 🎤 on the keyboard and say it while you cook. Give amounts (grams, cups, spoons) and how many it serves, and Claude works out the calories and protein.</div>
+<textarea class="textarea" id="ownRecipe" style="min-height:200px" placeholder="Mona's dal. Serves 4, about 30 minutes.
+200 g toor dal, 1 onion, 2 tomatoes, 1 tbsp ghee, 1 tsp cumin seeds, half tsp turmeric, 1 green chilli, salt.
+Pressure cook the dal with turmeric for 3 whistles. Fry cumin, onion and chilli in ghee, add the tomatoes and cook down, then stir in the dal."></textarea>
+<button class="btn btn-green btn-full" id="ownSave" style="margin-top:14px" onclick="saveOwnRecipe()">Save recipe</button>
+<button class="btn btn-g btn-full" style="margin-top:8px" onclick="closeModal()">Cancel</button></div></div>`;
+setTimeout(()=>document.getElementById("ownRecipe")?.focus(),50)}
+async function saveOwnRecipe(){const t=(document.getElementById("ownRecipe").value||'').trim();if(t.length<20){toast("Add a bit more: what goes in and how to make it",BAD);return}
+const b=document.getElementById("ownSave");b.disabled=true;b.innerHTML='<span class="spin">⏳</span> Working it out…';
+try{const r=await apiJ("/api/recipes/import-save",{method:"POST",body:JSON.stringify({text:t,own:true})});const f=r.results.find(x=>x.id);
+await loadRecipes();if(f){toast(f.status==='exists'?"You already have that one":"Recipe saved",OK);openRecipe(f.id)}else{closeModal();toast("Couldn't read a recipe from that",BAD)}}
+catch(e){b.disabled=false;b.textContent='Save recipe';toast(errText(e),BAD)}}
 async function importRecipe(){const ta=document.getElementById("recipeImport");const v=(ta?.value||'').trim();if(!v){toast("Paste links or recipe text",BAD);return}
 const urls=[...new Set(v.match(/https?:\/\/[^\s<>"')]+/g)||[])];
 const textOnly=urls.length?v.replace(/https?:\/\/[^\s<>"')]+/g,'').trim().length<40:false;

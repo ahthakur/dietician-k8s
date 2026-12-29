@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta
 from contextlib import asynccontextmanager
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, UploadFile, File, HTTPException, Request, Depends
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request, Depends
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 import tools
 import recipes
+import photos
 import planner
 import usage
 import meal_engine
@@ -132,6 +133,7 @@ class DirectFoodLogRequest(BaseModel):
     protein: int
     fiber: int = 0
     source: str = "photo"
+    meal: Optional[Literal["breakfast", "lunch", "snack", "dinner"]] = None   # had as this meal
 
 class UpdateFridgeItemRequest(BaseModel):
     name: Optional[str] = None
@@ -366,7 +368,9 @@ async def get_today(request: Request, client_date: Optional[str] = None):
         if user and user.get("timezone") != tz_name:
             update_user_timezone(user_id, tz_name)
 
-    return tools.compute_day(user_id, today)
+    out = tools.compute_day(user_id, today)
+    photos.attach(get_fridge_id(user_id), entries=out.get("entries"))
+    return out
 
 
 # ── Planned events ──────────────────────────────
@@ -535,7 +539,8 @@ async def get_user_food_log(request: Request, log_date: Optional[str] = None):
 @app.post("/api/food-log")
 async def direct_food_log(req: DirectFoodLogRequest, request: Request):
     user_id = require_auth(request)
-    add_food_log_entry(req.date, user_id, req.description, req.calories, req.protein, req.fiber, source=req.source)
+    add_food_log_entry(req.date, user_id, req.description, req.calories, req.protein, req.fiber, source=req.source,
+                       meal_ref=f"slot:{req.meal}" if req.meal else "")
     save_quick_log(req.description, req.calories, req.protein, req.fiber)
     return {"status": "logged"}
 
@@ -623,7 +628,11 @@ async def photo_analyze_meal(request: Request, file: UploadFile = File(...)):
     media_type = file.content_type or "image/jpeg"
     logger.info(f"Food photo from {user_id}: {len(contents)} bytes, {media_type}")
     try:
-        result = await analyze_food_photo(b64, media_type)
+        lib = {r["id"]: r for r in recipes.db.list_recipes(get_fridge_id(user_id))}
+        result = await analyze_food_photo(b64, media_type, [(i, r["title"]) for i, r in lib.items()])
+        rid = result.get("recipe_id")
+        match = lib.get(int(rid)) if str(rid).isdigit() else None
+        result["recipe_match"] = {"id": match["id"], "title": match["title"]} if match else None
         return {"status": "analyzed", "analysis": result}
     except Exception as e:
         logger.exception(f"Food photo analysis failed for {user_id} ({len(contents)} bytes, {media_type}): {e}")
@@ -707,6 +716,30 @@ async def recipe_photo_delete(recipe_id: int, request: Request):
     user_id = require_auth(request)
     return _tool404(recipes.remove_photo, user_id, recipe_id)
 
+@app.post("/api/food-photo")
+async def food_photo_save(request: Request, name: str = Form(..., max_length=80), file: UploadFile = File(...)):
+    user_id = require_auth(request)
+    return _tool(photos.save_food_photo, user_id, name, await file.read(recipes.MAX_PHOTO + 1))
+
+@app.get("/api/food-photo/{key}")
+async def food_photo_get(key: str, request: Request):
+    user_id = require_auth(request)
+    try:
+        img = photos.get_food_photo(user_id, key)
+    except tools.ToolError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return Response(content=img["data"], media_type=img["mime"], headers={
+        "Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox"})
+
+@app.delete("/api/food-photo/{key}")
+async def food_photo_delete(key: str, request: Request):
+    user_id = require_auth(request)
+    try:
+        return photos.delete_food_photo(user_id, key)
+    except tools.ToolError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
 @app.post("/api/recipes/{recipe_id}/art")
 async def recipe_redraw(recipe_id: int, request: Request):
     user_id = require_auth(request)
@@ -785,6 +818,7 @@ class UnlogMealRequest(BaseModel):
 class ImportSaveRequest(BaseModel):
     url: Optional[str] = Field(None, max_length=2000)
     text: Optional[str] = Field(None, max_length=30000)
+    own: bool = False          # written or dictated by the user ("Your recipe")
 
 
 @app.get("/api/day")
@@ -827,7 +861,7 @@ async def import_save(req: ImportSaveRequest, request: Request):
     if not ANTHROPIC_API_KEY:
         raise HTTPException(status_code=500, detail="ANTHROPIC_API_KEY not configured")
     try:
-        return await recipes.import_and_save(user_id, url=req.url, text=req.text)
+        return await recipes.import_and_save(user_id, url=req.url, text=req.text, own=req.own)
     except recipes.ToolError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:

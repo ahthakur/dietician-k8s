@@ -554,6 +554,8 @@ def get_day(user_id, day=None):
     pos = {k: i for i, k in enumerate(DAY_ORDER)}
     items = sorted(routine + items, key=lambda x: pos[x["when"] if x["kind"] == "routine" else x["meal"]])
     fresh = 0 if bake_day else _fresh_minutes(slots, lib, batch)
+    import photos
+    photos.attach(hh, items=items)
     return {"date": day, "budget": budget, "eaten": totals, "left": round(budget - totals["calories"]),
             "items": items, "cook_minutes": fresh, "cook_cap": COOK_CAP, "bake_day": bake_day,
             "has_plan": bool(plan and any(slots.values())), "library_size": len(lib),

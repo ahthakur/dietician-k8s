@@ -407,7 +407,7 @@ def _save_draft(user_id, draft, source_url, seen):
             "recipe": summary(r)}
 
 
-async def import_and_save(user_id, url=None, text=None):
+async def import_and_save(user_id, url=None, text=None, own=False):
     """Import every recipe in a link or a pasted text straight into the library.
     Returns {"results": [{"status": saved|estimated|exists|failed, "title", "id"?, "error"?}]}."""
     import asyncio
@@ -424,6 +424,9 @@ async def import_and_save(user_id, url=None, text=None):
     out = await meal_engine.extract_recipes(text=text)
     if not out["recipes"]:
         raise ToolError(out.get("error") or "Couldn't find a recipe there.")
+    if own:                          # the user's own recipe: written or dictated in the app
+        for d in out["recipes"]:
+            d["source"] = d.get("source") or "Your recipe"
     return {"results": [_save_draft(user_id, d, url, titles) for d in out["recipes"]]}
 
 

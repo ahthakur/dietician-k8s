@@ -470,8 +470,9 @@ RULES:
         return []
 
 
-async def analyze_food_photo(image_b64: str, media_type: str) -> dict:
-    """Analyze a photo of food to estimate calories, protein, and fiber."""
+async def analyze_food_photo(image_b64: str, media_type: str, library=None) -> dict:
+    """Analyze a photo of food to estimate calories, protein, and fiber. library: [(id, title)] of
+    the household's recipes, so Claude can say which one the plate is ("recipe_id")."""
     prompt = """Look at this food photo and estimate the nutritional content.
 Identify the dish/items, estimate portion size, and provide calorie, protein, and fiber estimates.
 Be realistic about portion sizes.
@@ -490,6 +491,10 @@ Return ONLY valid JSON, no markdown fences:
 }
 
 IMPORTANT: In the "items" array, always include the estimated quantity/portion for each item (e.g. "Rice (1.5 cups)", "Chicken curry (200g)", "Naan (2 pieces)"). This helps the user verify your assumptions."""
+    if library:
+        prompt += ("\n\nThe household cooks these recipes. If the plate is clearly one of them, add "
+                   '"recipe_id": its id (a number) to the JSON; otherwise "recipe_id": null.\n'
+                   + "\n".join(f"- {rid}: {title}" for rid, title in library[:150]))
     raw = await _call_claude_vision(image_b64, media_type, prompt, purpose="food_photo")
     cleaned = raw.replace("```json", "").replace("```", "").strip()
     return json.loads(cleaned)

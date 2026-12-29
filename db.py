@@ -188,6 +188,19 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_recipes_household ON recipes(household_id);
 
+        -- A photo for a food that isn't a recipe (chai, a shake), shared by the household and
+        -- shown on any log entry whose description names that food. name_key is normalized.
+        CREATE TABLE IF NOT EXISTS food_images (
+            household_id TEXT NOT NULL,
+            name_key TEXT NOT NULL,
+            label TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            data BLOB NOT NULL,
+            version INTEGER DEFAULT 1,
+            updated_at TEXT DEFAULT (datetime('now')),
+            PRIMARY KEY (household_id, name_key)
+        );
+
         -- A recipe's picture: kind 'art' (drawn by Claude, SVG) or 'photo' (taken by the user,
         -- JPEG). version goes up on every change so image URLs can be cached forever.
         CREATE TABLE IF NOT EXISTS recipe_images (
@@ -1190,3 +1203,38 @@ def get_api_usage(user_id, days=30):
     ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+# ── Food photos (not recipes) ──
+
+def set_food_image(household_id, name_key, label, mime, data):
+    conn = get_conn()
+    conn.execute(
+        "INSERT INTO food_images (household_id, name_key, label, mime, data) VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(household_id, name_key) DO UPDATE SET label = excluded.label, mime = excluded.mime, "
+        "data = excluded.data, version = version + 1, updated_at = datetime('now')",
+        (household_id, name_key, label, mime, data))
+    conn.commit()
+    conn.close()
+
+def get_food_image(household_id, name_key):
+    conn = get_conn()
+    row = conn.execute("SELECT label, mime, data, version FROM food_images WHERE household_id = ? AND name_key = ?",
+                       (household_id, name_key)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+def delete_food_image(household_id, name_key):
+    conn = get_conn()
+    cur = conn.execute("DELETE FROM food_images WHERE household_id = ? AND name_key = ?", (household_id, name_key))
+    conn.commit()
+    conn.close()
+    return cur.rowcount > 0
+
+def food_image_index(household_id):
+    """{name_key: (label, version)} for the household's food photos (no image data)."""
+    conn = get_conn()
+    rows = conn.execute("SELECT name_key, label, version FROM food_images WHERE household_id = ?",
+                        (household_id,)).fetchall()
+    conn.close()
+    return {r["name_key"]: (r["label"], r["version"]) for r in rows}
