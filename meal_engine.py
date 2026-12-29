@@ -113,10 +113,11 @@ def _plan_context(user_id, plan_date):
             lines.append(f"- {it['label']}: {it['recipe']['title']} (recipe {it['recipe']['id']}), your portion "
                          f"{p['calories']} cal / {p['protein']} g protein [{state}]")
         else:
-            lines.append(f"- {it['label']}: nothing planned [{state}]")
+            lines.append(f"- {it['label']}: nothing planned, about {it['target']} cal [{state}]")
     lib = [r for r in db_list_recipes(user_id) if not r.get("estimated")][:120]
     lib_lines = [f"RECIPE LIBRARY ({len(lib)}):"] + [
-        f"- {r['id']}: {r['title']} [{', '.join(r['tags'])}] {r.get('cook_minutes') or '?'} min, "
+        f"- {r['id']}: {r['title']} [{', '.join(r['tags'])}] {r.get('cook_minutes') or '?'} min"
+        f"{', NO-COOK' if recipes.no_cook(r) else ''}, "
         f"{recipes.per_serving(r)['calories']} cal/serving, {recipes.per_serving(r)['protein']} g protein"
         for r in lib]
     if not lib:
@@ -232,9 +233,14 @@ If it is a planned meal from TODAY'S PLAN eaten as planned (e.g. "had the lunch"
 TYPE 2 - MEAL IDEAS: The user asks for food suggestions.
 Examples: "what should I make for dinner?", "lunch ideas", "need a high protein snack"
 For these, respond with ONLY this JSON (no other text):
-{{"type": "suggest", "message": "one short sentence", "recipe_ids": [12, 7]}}
-Pick 1-3 recipe ids from RECIPE LIBRARY; the app shows them as cards with the user's portion. Only if the
-library has nothing suitable, leave recipe_ids empty and give 2-3 short ideas in the message (one line each).
+{{"type": "suggest", "message": "one short sentence", "recipe_ids": [12, 7], "meal": "snack"}}
+Pick 1-3 recipe ids from RECIPE LIBRARY; the app shows them as cards with the user's portion sized to what's left
+today, so don't state portion sizes yourself. "meal": which meal it's for (breakfast, lunch, snack or dinner); a
+time between meals (e.g. 4pm) or "something small" is a snack. Breakfast recipes work as snacks.
+- "no cook" / "no cooking": only NO-COOK recipes (mixed, assembled or chilled; no oven, hob or microwave).
+- "quick": 15 minutes or less.
+Only if the library has nothing suitable, leave recipe_ids empty and give 2-3 short ideas in the message (one
+line each, with rough calories), e.g. Greek yoghurt with berries, a protein shake, fruit with cottage cheese.
 
 TYPE 5 - CHANGE THE PLAN: The user wants a different dish for a planned meal ("something lighter for dinner",
 "swap lunch for the egg salad", "we're eating out tonight").
@@ -531,7 +537,8 @@ Rules:
   these numbers set people's portions. If the recipe states nutrition, make the totals agree with it.
 - aisle: one of produce, protein, dairy, grains, bakery, pantry, spices, frozen, other.
 - tags: only from breakfast, lunch, dinner, snack, bake, batch, sheet-pan, high-protein, high-fiber, light,
-  vegetarian, chicken, fish, goat, egg, dessert. Use bake/batch for dishes made in bulk that keep 3-4 days.
+  vegetarian, chicken, fish, goat, egg, dessert, no-cook. Use bake/batch for dishes made in bulk that keep 3-4
+  days, and no-cook for dishes made without any heat (overnight oats, chia pots, dips, salads from ready ingredients).
 - servings: as stated; otherwise your best estimate.
 - Skip anything that isn't a recipe (intros, tips, indexes). A recipe cut off at the end of the input: skip it.
 - If there is no recipe in the input, respond {"recipes": [], "error": "short reason"}."""

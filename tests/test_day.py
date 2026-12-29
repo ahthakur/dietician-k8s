@@ -210,3 +210,34 @@ def test_breakfast_recipes_are_offered_as_snacks(day):
     ids = [o["id"] for o in planner.meal_options("alice", today, "snack", limit=5)["options"]]
     assert pot in ids
     assert pot not in [o["id"] for o in planner.meal_options("alice", today, "dinner", limit=5)["options"]]
+
+
+def test_suggestion_cards_use_the_snack_portion_and_what_is_left(client, claude, day):
+    calls, replies = claude
+    today, salad, bake, oats = day
+    login(client, "alice")
+    snack = meal(planner.get_day("alice", today), "snack")["target"]
+    replies.append(json.dumps({"type": "suggest", "message": "Try this.", "recipe_ids": [oats], "meal": "snack"}))
+    r = client.post("/api/chat", json={"message": "quick snack at 4pm?", "date": today}).json()
+    assert abs(r["recipes"][0]["portion"]["calories"] - snack) <= 1 and not r["recipes"][0]["over_budget"]
+    # after the snack is logged and the day is eaten up, a further snack is sized from what's left (min 100)
+    planner.set_slot("alice", today, "snack", oats)
+    planner.log_planned_meal("alice", today, "snack")
+    db.add_food_log_entry(today, "alice", "big lunch out", 3000, 40)
+    replies.append(json.dumps({"type": "suggest", "message": "Small one.", "recipe_ids": [oats], "meal": "snack"}))
+    r = client.post("/api/chat", json={"message": "another snack?", "date": today}).json()
+    assert r["recipes"][0]["portion"]["calories"] == 100 and r["recipes"][0]["over_budget"]
+
+
+def test_no_cook_detection_and_prompt_marker(client, claude, day):
+    calls, replies = claude
+    today = day[0]
+    dip = recipes.save_recipe("alice", {**OATS, "title": "Avocado dip", "steps": ["Blend everything.", "Chill."]})["id"]
+    hot = recipes.save_recipe("alice", {**OATS, "title": "Hot porridge", "steps": ["Simmer the oats for 5 minutes."]})["id"]
+    assert recipes.summary(db.get_recipe("home1", dip))["no_cook"] and not recipes.summary(db.get_recipe("home1", hot))["no_cook"]
+    login(client, "alice")
+    replies.append(json.dumps({"type": "chat", "message": "ok"}))
+    client.post("/api/chat", json={"message": "snack I don't have to cook?", "date": today})
+    lib = calls[-1].split("RECIPE LIBRARY")[1]
+    assert f"{dip}: Avocado dip" in lib and "NO-COOK" in lib.split(f"{dip}: Avocado dip")[1].split("\n")[0]
+    assert "NO-COOK" not in lib.split(f"{hot}: Hot porridge")[1].split("\n")[0]

@@ -476,6 +476,20 @@ def get_day(user_id, day=None):
             "usable_recipes": len([r for r in lib.values() if not r.get("estimated")])}
 
 
+def suggestion_target(user_id, day, meal=None):
+    """Calories for a suggested dish: the day plan's portion for that meal if it's still to come,
+    else whatever's left today after the planned meals and routine items still to come.
+    Returns (calories, over_budget)."""
+    d = get_day(user_id, day)
+    slot = next((x for x in d["items"] if x["kind"] == "meal" and x["meal"] == meal), None)
+    if slot and not slot["logged"]:
+        return slot["target"], False
+    to_come = sum(x["target"] for x in d["items"] if x["kind"] == "meal" and not x["logged"] and x is not slot)
+    to_come += sum(x["calories"] for x in d["items"] if x["kind"] == "routine" and not x["logged"] and not x["skipped"])
+    free = d["left"] - to_come
+    return max(free, 100), free < 100
+
+
 def meal_options(user_id, day, meal, limit=3):
     """Other recipes from the library that suit a meal slot and fit the day's cooking limit."""
     if meal not in MEALS:

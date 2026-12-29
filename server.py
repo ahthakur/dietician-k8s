@@ -317,15 +317,18 @@ async def chat(req: ChatRequest, request: Request):
         elif result.get("type") == "suggest":
             msg = result.get("message", "")
             ids = [i for i in (result.get("recipe_ids") or []) if isinstance(i, int)][:3]
+            meal = result.get("meal") if result.get("meal") in planner.MEALS else None
+            # Size each card like the day plan would: that meal's portion, or what's left today.
+            target, over = planner.suggestion_target(user_id, log_date, meal or "snack")
             cards = []
             for rid in ids:
                 try:
-                    r = recipes.get_recipe(user_id, rid)
-                    cards.append({"id": r["id"], "title": r["title"], "cook_minutes": r["cook_minutes"],
-                                  "per_serving": r["per_serving"], "portion": next(
-                                      (p for p in r["portions"] if p["user_id"] == user_id), None)})
+                    r = recipes._get(user_id, rid)
                 except tools.ToolError:
-                    pass
+                    continue
+                cards.append({"id": r["id"], "title": r["title"], "cook_minutes": r.get("cook_minutes") or 0,
+                              "no_cook": recipes.no_cook(r), "per_serving": recipes.per_serving(r),
+                              "portion": recipes.portion_for(r, target), "over_budget": over, "meal": meal})
             save_chat_message(user_id, "assistant", msg + "".join(f"\n• {c['title']}" for c in cards), log_date)
             return {"type": "suggest", "message": msg, "recipes": cards}
         else:

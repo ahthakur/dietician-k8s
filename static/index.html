@@ -532,7 +532,7 @@ h+=`<div class="chat-messages" id="chatMsgs">`;
 S.chatMsgs.forEach((m,idx)=>{
 if(m.role==="user")h+=`<div class="chat-bubble chat-user">${fmtChat(m.content)}</div>`;
 else if(m.type==="log")h+=`<div class="chat-bubble chat-log">✅ ${fmtChat(m.content)}</div>`;
-else if(m.type==="suggest")h+=`<div class="chat-bubble chat-bot">${fmtChat(m.content)}${(m.recipes||[]).map(c=>`<div class="sug-card" onclick="openRecipe(${c.id})"><b>${esc(c.title)}</b><span>${c.portion?portionText(c.portion):fmtN(c.per_serving.calories)+' cal/serving'}${c.cook_minutes?` · ⏱ ${c.cook_minutes} min`:''}</span></div>`).join('')}<div style="margin-top:10px;border-top:1px solid rgba(255,255,255,0.08);padding-top:8px"><button class="qa-btn" style="font-size:12px;padding:6px 12px" onclick="moreSuggestions(${idx})">🔄 More ideas</button></div></div>`;
+else if(m.type==="suggest")h+=`<div class="chat-bubble chat-bot">${fmtChat(m.content)}${(m.recipes||[]).map(c=>`<div class="sug-card" onclick="openRecipe(${c.id})"><b>${esc(c.title)}</b><span>${c.portion?'Your portion: '+portionText(c.portion):fmtN(c.per_serving.calories)+' cal/serving'}${c.no_cook?' · no cooking':c.cook_minutes?` · ⏱ ${c.cook_minutes} min`:''}${c.over_budget?' · you\'re at today\'s budget, so keep it small':''}</span></div>`).join('')}<div style="margin-top:10px;border-top:1px solid rgba(255,255,255,0.08);padding-top:8px"><button class="qa-btn" style="font-size:12px;padding:6px 12px" onclick="moreSuggestions(${idx})">🔄 More ideas</button></div></div>`;
 else h+=`<div class="chat-bubble chat-bot">${fmtChat(m.content)}</div>`;
 });
 h+=`</div>`}

@@ -23,7 +23,9 @@ from tools import ToolError, _day_summary, _resolve_date, get_user_today
 
 AISLES = ("produce", "protein", "dairy", "grains", "bakery", "pantry", "spices", "frozen", "other")
 TAGS = ("breakfast", "lunch", "dinner", "snack", "bake", "batch", "sheet-pan", "high-protein", "high-fiber",
-        "light", "vegetarian", "chicken", "fish", "goat", "egg", "dessert")
+        "light", "vegetarian", "chicken", "fish", "goat", "egg", "dessert", "no-cook")
+HEAT = re.compile(r"\b(oven|bake|baked|baking|roast|grill|fry|fried|saut[eé]|simmer|boil|steam|microwave|air[- ]?fry|"
+                  r"toast|hob|pan|skillet|stove|heat|cook the|cooked through|preheat)\b", re.I)
 # Share of a day's budget for each meal; 10% is left for snacks and drinks.
 MEAL_SHARE = {"breakfast": 0.25, "lunch": 0.30, "dinner": 0.35, "snack": 0.10}
 MAX_INGREDIENTS = 40
@@ -189,7 +191,15 @@ def summary(r):
     return {"id": r["id"], "title": r["title"], "tags": r["tags"], "servings": r["servings"],
             "per_serving": per_serving(r), "weighed": bool(r["cooked_weight_g"]),
             "cook_minutes": r.get("cook_minutes") or 0, "estimated": bool(r.get("estimated")),
-            "source": r.get("source") or ""}
+            "source": r.get("source") or "", "no_cook": no_cook(r)}
+
+
+def no_cook(r):
+    """Made without any heat (assembled, mixed or chilled): tagged no-cook, or no heat words in the steps."""
+    if "no-cook" in r["tags"]:
+        return True
+    text = " ".join(r.get("steps") or []) + " " + r["title"]
+    return bool(r.get("steps")) and not HEAT.search(text)
 
 
 def is_batch(r):
