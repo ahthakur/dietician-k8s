@@ -12,6 +12,8 @@ from conftest import login
 
 
 class Resp:
+    status_code = 200
+
     def __init__(self, data):
         self.data = data
 

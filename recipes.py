@@ -11,6 +11,7 @@ tools.ToolError for bad input.
 
 import ipaddress
 import json
+import logging
 import re
 import socket
 from datetime import date as _date
@@ -20,6 +21,8 @@ from urllib.parse import urlparse
 import db
 import energy
 from tools import ToolError, _day_summary, _resolve_date, get_user_today
+
+logger = logging.getLogger("dietician.recipes")
 
 AISLES = ("produce", "protein", "dairy", "grains", "bakery", "pantry", "spices", "frozen", "other")
 TAGS = ("breakfast", "lunch", "dinner", "snack", "bake", "batch", "sheet-pan", "high-protein", "high-fiber",
@@ -168,6 +171,7 @@ def _public(r, user_id=None, meal=None):
     out["per_serving"] = per_serving(r)
     if user_id:
         out["portions"] = household_portions(user_id, r, meal or _default_meal(r))
+    out.update(_image_info(r))
     return out
 
 
@@ -179,6 +183,9 @@ def _default_meal(r):
 
 def list_recipes(user_id, query=None, tag=None):
     rs = db.list_recipes(_household(user_id))
+    imgs = db.recipe_image_versions(_household(user_id))
+    for r in rs:
+        r["_img"] = imgs.get(r["id"], {})
     q = (query or "").strip().lower()
     if q:
         rs = [r for r in rs if q in r["title"].lower() or any(q in i["name"].lower() for i in r["ingredients"])]
@@ -192,7 +199,18 @@ def summary(r):
             "per_serving": per_serving(r), "weighed": bool(r["cooked_weight_g"]),
             "cook_minutes": r.get("cook_minutes") or 0, "estimated": bool(r.get("estimated")),
             "source": r.get("source") or "", "no_cook": no_cook(r), "batch": is_batch(r),
-            "ingredients_text": ", ".join(i.get("name", "") for i in r.get("ingredients") or [])}
+            "ingredients_text": ", ".join(i.get("name", "") for i in r.get("ingredients") or []),
+            **_image_info(r)}
+
+
+def _image_info(r):
+    """The picture to show: the user's photo, else Claude's drawing (versioned URL, cacheable)."""
+    img = r.get("_img")
+    if img is None:
+        return {}
+    kind = "photo" if "photo" in img else ("art" if "art" in img else None)
+    return {"image": f"/api/recipes/{r['id']}/image/{kind}?v={img[kind]}" if kind else "",
+            "has_photo": "photo" in img, "has_art": "art" in img, "art_pending": r["id"] in ART_PENDING}
 
 
 def no_cook(r):
@@ -209,7 +227,9 @@ def is_batch(r):
 
 
 def get_recipe(user_id, recipe_id, meal=None):
-    return _public(_get(user_id, recipe_id), user_id, meal)
+    r = _get(user_id, recipe_id)
+    r["_img"] = db.recipe_image_versions(_household(user_id)).get(r["id"], {})
+    return _public(r, user_id, meal)
 
 
 def save_recipe(user_id, recipe):
@@ -477,3 +497,163 @@ def pdf_job(user_id, job_id):
     if not job or job["user_id"] != user_id:
         raise ToolError("No recipe import with that id.")
     return {"id": job_id, **{k: job[k] for k in ("name", "total", "done", "status", "results")}}
+
+
+# ── Pictures ────────────────────────────────────
+# Each recipe gets a flat illustration drawn by Claude (SVG, made once in the background) until the
+# user adds their own photo, which then always wins.
+
+import re as _re
+import xml.etree.ElementTree as _ET
+
+ART_PENDING = set()        # recipe ids being drawn now
+ART_FAILED = {}            # recipe id -> time of the last failed try (retried after an hour)
+_ART_SEM = None
+
+SVG_NS = "http://www.w3.org/2000/svg"
+_SVG_TAGS = {"svg", "g", "path", "circle", "ellipse", "rect", "line", "polyline", "polygon", "defs",
+             "linearGradient", "radialGradient", "stop", "clipPath", "mask", "title", "desc"}
+_SVG_ATTRS = {"viewBox", "width", "height", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry",
+              "d", "points", "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity",
+              "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "opacity", "transform", "id",
+              "offset", "stop-color", "stop-opacity", "gradientUnits", "gradientTransform", "fx", "fy",
+              "clip-path", "clipPathUnits", "mask", "preserveAspectRatio", "spreadMethod", "clip-rule"}
+MAX_SVG = 40_000
+MAX_PHOTO = 2_000_000
+
+
+def clean_svg(raw):
+    """Keep only plain drawing elements and attributes: no scripts, event handlers, links, external
+    images, fonts or CSS. Returns the cleaned SVG text, or raises ValueError."""
+    m = _re.search(r"<svg[\s\S]*</svg>", raw or "")
+    if not m or len(m.group(0)) > MAX_SVG * 2:
+        raise ValueError("no SVG in reply")
+    if _re.search(r"<!DOCTYPE|<!ENTITY", raw, _re.I):
+        raise ValueError("SVG with a doctype")
+    try:
+        root = _ET.fromstring(m.group(0))
+    except _ET.ParseError as e:
+        raise ValueError(f"SVG doesn't parse: {e}")
+
+    def local(tag):
+        return tag.split("}", 1)[1] if "}" in tag else tag
+
+    def walk(el):
+        if local(el.tag) != "svg" and local(el.tag) not in _SVG_TAGS:
+            return None
+        out = _ET.Element(local(el.tag))
+        for k, v in el.attrib.items():
+            k = local(k)
+            if k not in _SVG_ATTRS:
+                continue
+            if "url(" in v and not _re.fullmatch(r"\s*url\(#[\w-]+\)\s*", v):
+                continue                   # only references to gradients/clips inside the drawing
+            out.set(k, v)
+        if local(el.tag) in ("title", "desc"):
+            out.text = (el.text or "")[:200]
+        for child in el:
+            c = walk(child)
+            if c is not None:
+                out.append(c)
+        return out
+
+    clean = walk(root)
+    if clean is None or clean.tag != "svg":
+        raise ValueError("not an SVG")
+    clean.set("xmlns", SVG_NS)
+    clean.attrib.pop("width", None)
+    clean.attrib.pop("height", None)
+    clean.set("viewBox", clean.get("viewBox") or "0 0 400 300")
+    clean.set("preserveAspectRatio", "xMidYMid slice")
+    text = _ET.tostring(clean, encoding="unicode")
+    if len(text) > MAX_SVG:
+        raise ValueError("SVG too large")
+    return text
+
+
+def ensure_art(user_id, recipe_ids=None, redraw=False):
+    """Start drawing pictures for the household's recipes that have none (or the given ones).
+    Returns how many were started. Needs the Claude API key; costs about a cent or two each."""
+    import asyncio
+    import time
+    from config import ANTHROPIC_API_KEY
+    if not ANTHROPIC_API_KEY:
+        return 0
+    hh = _household(user_id)
+    have = db.recipe_image_versions(hh)
+    todo = []
+    for r in db.list_recipes(hh):
+        if recipe_ids is not None and r["id"] not in recipe_ids:
+            continue
+        if r["id"] in ART_PENDING or (not redraw and "art" in have.get(r["id"], {})):
+            continue
+        if not redraw and time.time() - ART_FAILED.get(r["id"], 0) < 3600:
+            continue
+        todo.append(r)
+    loop = asyncio.get_running_loop()
+    for r in todo[:30]:
+        ART_PENDING.add(r["id"])
+        loop.create_task(_draw(hh, r))
+    return len(todo[:30])
+
+
+async def _draw(hh, r):
+    import asyncio
+    import time
+    import meal_engine
+    global _ART_SEM
+    if _ART_SEM is None:
+        _ART_SEM = asyncio.Semaphore(2)
+    try:
+        async with _ART_SEM:
+            svg = clean_svg(await meal_engine.draw_recipe(r))
+        db.set_recipe_image(hh, r["id"], "art", "image/svg+xml", svg.encode())
+        ART_FAILED.pop(r["id"], None)
+    except Exception as e:
+        ART_FAILED[r["id"]] = time.time()
+        logger.warning("Drawing recipe %s failed: %s", r["id"], e)
+    finally:
+        ART_PENDING.discard(r["id"])
+
+
+def redraw_art(user_id, recipe_id):
+    _get(user_id, recipe_id)
+    ensure_art(user_id, {int(recipe_id)}, redraw=True)
+    return get_recipe(user_id, recipe_id)
+
+
+def _image_type(data):
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def set_photo(user_id, recipe_id, data):
+    """The user's own photo of the dish (the page shrinks it before upload)."""
+    _get(user_id, recipe_id)
+    if not data or len(data) > MAX_PHOTO:
+        raise ToolError("Photo must be under 2 MB.")
+    mime = _image_type(data)
+    if not mime:
+        raise ToolError("That isn't a JPEG, PNG or WebP photo.")
+    db.set_recipe_image(_household(user_id), int(recipe_id), "photo", mime, data)
+    return get_recipe(user_id, recipe_id)
+
+
+def remove_photo(user_id, recipe_id):
+    _get(user_id, recipe_id)
+    db.delete_recipe_image(_household(user_id), int(recipe_id), "photo")
+    return get_recipe(user_id, recipe_id)
+
+
+def get_image(user_id, recipe_id, kind):
+    if kind not in ("art", "photo"):
+        raise ToolError("No recipe picture of that kind.")
+    img = db.get_recipe_image(_household(user_id), int(recipe_id), kind)
+    if not img:
+        raise ToolError("No recipe picture yet.")
+    return img

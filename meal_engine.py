@@ -105,6 +105,8 @@ async def _post(body, purpose, timeout):
     }
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(API_URL, json=body, headers=headers)
+        if resp.status_code >= 400:
+            logger.error("Claude API %s for %s: %s", resp.status_code, purpose, resp.text[:500])
         resp.raise_for_status()
         data = resp.json()
     usage.record(purpose, body["model"], data)
@@ -112,15 +114,19 @@ async def _post(body, purpose, timeout):
 
 
 async def _call_claude(prompt: str, system="", max_tokens: int = 1500, history=None, timeout: float = 60,
-                       schema: dict = None, purpose: str = "other", cache: bool = False) -> str:
+                       schema: dict = None, purpose: str = "other", cache: bool = False, effort: str = None) -> str:
     """Reply text. With schema, the API holds the reply to that JSON schema (structured outputs).
     With cache, the system prompt and earlier turns are cached (worth it for prompts sent again
     within 5 minutes: chat, recipe imports, plan retries)."""
     body = {"model": MODEL, "max_tokens": max_tokens + THINKING_ROOM, "messages": _messages(history, prompt, cache)}
     if system:
         body["system"] = _system(system, cache)
+    if schema or effort:
+        body["output_config"] = {}
     if schema:
-        body["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
+        body["output_config"]["format"] = {"type": "json_schema", "schema": schema}
+    if effort:
+        body["output_config"]["effort"] = effort      # low/medium/high: less thinking costs less
     data = await _post(body, purpose, timeout)
     if schema and data.get("stop_reason") != "end_turn":
         # Cut off (max_tokens) or the schema couldn't be met: the JSON is not usable.
@@ -644,15 +650,16 @@ feeling deprived. They cook mostly once a week (the cook/bake day) and eat toget
 portion from their own calorie budget, so you only choose WHICH dish goes in each meal slot.
 
 Respond with this JSON:
-{"meals": {"monday": {"breakfast": null, "lunch": 7, "snack": null, "dinner": 9}, "tuesday": {...}, ... "sunday": {...}},
- "batch": [7, 9],
+{"meals": {"monday": {"breakfast": "", "lunch": "7", "snack": "", "dinner": "9"}, "tuesday": {...}, ... "sunday": {...}},
+ "batch": ["7", "9"],
  "prep": [{"title": "Bake the chicken traybake", "detail": "what to do, oven temp, what can share the oven",
            "minutes": 45}],
  "new_recipes": [],
  "notes": "one or two sentences on the plan"}
 
 Rules:
-- Plan exactly the meals listed under MEALS TO PLAN for every day; use null for the other meal slots.
+- Each meal slot is a recipe id as a string ("7"), a new recipe's ref ("new1"), or "" for no dish.
+- Plan exactly the meals listed under MEALS TO PLAN for every day; use "" for the other meal slots.
 - Keep prep details and notes short (one or two sentences each).
 - "batch": ids of the dishes made in bulk on the cook day and eaten as leftovers. Every other dish is cooked fresh
   on the day it's eaten and costs its cook_minutes that day.
@@ -664,7 +671,7 @@ Rules:
   steps, say which portions to freeze for later in the week (Thursday on), or suggest a short midweek top-up.
 - Respect food preferences. Favour high-protein, high-fiber dishes; on a day after drinks favour light,
   high-protein, high-fiber dishes.
-- A meal slot with a planned night out or dinner out: use null for that slot.
+- A meal slot with a planned night out or dinner out: use "" for that slot.
 - prep: the cook-day schedule in order (what first, what shares the oven, cooling, dividing and storing), 4-10 steps.
 - If the library has fewer than {need} suitable recipes, add new ones to "new_recipes" (same format as below,
   plus "ref": "new1", "new2"...) and use the ref string in "meals". Otherwise leave new_recipes empty.
@@ -678,7 +685,9 @@ Rules:
 COOK_CAP_MINUTES = 60
 
 
-_SLOT = {"anyOf": [{"type": "integer"}, {"type": "string"}, {"type": "null"}]}
+# A recipe id ("12"), a new recipe's ref ("new1"), or "" for no dish. Plain strings: the API allows
+# at most 16 fields with more than one type in a schema on this model, and a week has 28 slots.
+_SLOT = {"type": "string"}
 _MEAL_NAMES = ("breakfast", "lunch", "snack", "dinner")
 _DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
@@ -690,7 +699,7 @@ def _obj(props, required=None):
 _NUM = {"type": "number"}
 WEEK_PLAN_SCHEMA = _obj({
     "meals": _obj({d: _obj({m: _SLOT for m in _MEAL_NAMES}) for d in _DAYS}),
-    "batch": {"type": "array", "items": {"anyOf": [{"type": "integer"}, {"type": "string"}]}},
+    "batch": {"type": "array", "items": {"type": "string"}},
     "prep": {"type": "array", "items": _obj({"title": {"type": "string"}, "detail": {"type": "string"},
                                               "minutes": {"type": "integer"}})},
     "new_recipes": {"type": "array", "items": _obj({
@@ -721,3 +730,28 @@ async def generate_week_plan(context: str, library_size: int) -> dict:
             last = e
             logger.warning("Week plan reply unusable (attempt %d): %s", attempt + 1, e)
     raise last
+
+
+# ── Recipe pictures ─────────────────────────────
+
+DRAW_PROMPT = """Draw a thumbnail illustration of a dish for a recipe card in a food app.
+
+Respond with only the SVG code, starting with <svg and ending with </svg>.
+- viewBox="0 0 400 300". Fill the whole canvas with a soft background (solid colour or a gentle gradient)
+  that suits the dish.
+- Flat, modern vector illustration, like a food-delivery app's menu art: simple shapes, a few shades per
+  colour, soft shadows made with low-opacity shapes. Appetising, warm, clean.
+- Show the dish as it is served: in the right vessel (bowl, plate, glass jar, tray bake dish, wrap, bagel,
+  baked potato...), seen from a 3/4 angle or straight above, centred and large, with its key ingredients
+  recognisable (colours and shapes of the main ones listed).
+- Use only path, circle, ellipse, rect, polygon, polyline, line, g, linearGradient and radialGradient.
+  No text or letters, no <image>, no fonts, no CSS, no scripts, no filters.
+- Keep it under 12,000 characters."""
+
+
+async def draw_recipe(r) -> str:
+    """SVG text for a recipe's thumbnail (cleaned by recipes.clean_svg before it's stored)."""
+    ings = ", ".join(i.get("name", "") for i in (r.get("ingredients") or [])[:12])
+    prompt = f"Dish: {r['title']}\nKey ingredients: {ings}\nTags: {', '.join(r.get('tags') or [])}"
+    return await _call_claude(prompt, system=DRAW_PROMPT, max_tokens=5000, timeout=120,
+                              purpose="recipe_art", cache=True, effort="low")

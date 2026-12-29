@@ -269,6 +269,11 @@ body{font-family:'DM Sans',sans-serif;background:rgb(var(--bg));color:#fff;min-h
 .rb-meta{font-size:11px;color:rgba(255,255,255,0.55);margin-top:5px}
 .rb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(146px,1fr));gap:10px}
 .rb-grid .rb-tile{flex:none}
+.rb-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.rb-hero .rb-img{opacity:1}
+.rm-pic{position:relative;height:170px;margin:-4px -4px 14px;border-radius:14px;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:64px}
+.rm-pic-actions{position:absolute;right:8px;bottom:8px;display:flex;gap:6px}
+.rm-pic-actions button{background:rgba(0,0,0,0.55);border:1px solid rgba(255,255,255,0.2);color:#fff;border-radius:999px;padding:5px 10px;font-size:11px;font-weight:600;cursor:pointer;font-family:'DM Sans',sans-serif}
 .week-strip{padding:12px 16px;border-radius:var(--radius-sm);background:rgba(74,222,128,0.06);border:1px solid rgba(74,222,128,0.14);margin-bottom:12px;cursor:pointer}
 .ws-top{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:rgba(255,255,255,0.55);margin-bottom:8px}.ws-top b{color:#4ADE80}
 .ws-bar{height:5px;border-radius:3px;background:rgba(255,255,255,0.07);overflow:hidden}.ws-bar div{height:100%;background:linear-gradient(90deg,#4ADE80,#22C55E)}
@@ -616,7 +621,7 @@ h+=`<div class="pi-big">Your portion: ${portionText(p)}</div><div>${p.protein} g
 h+=`<div>⏱ ${r.batch?'From the batch bake · 0 min today':(r.cook_minutes?`${r.cook_minutes} min, cooked fresh`:'Cooking time not set')}</div>`;
 it.others.forEach(o=>{h+=`<div class="row-sub">${esc(o.name)}: ${portionText(o)}</div>`});
 h+=`<div class="pi-actions">`;
-if(it.logged)h+=`<span style="color:#4ADE80;font-weight:600">Logged</span><button class="btn btn-g btn-sm" onclick="unlogMeal('${day}','${it.meal}')">Undo</button>`;else if(day<=today)h+=`<button class="btn btn-green btn-sm" onclick="logPlanned('${day}','${it.meal}')">Log my portion</button>`;
+if(it.logged)h+=`<span style="color:#4ADE80;font-weight:600">Logged</span><button class="btn btn-g btn-sm" onclick="unlogMeal('${day}','${it.meal}')">Undo</button><button class="btn btn-g btn-sm" onclick="pickRecipePhoto(${r.id})">📷 Photo</button>`;else if(day<=today)h+=`<button class="btn btn-green btn-sm" onclick="logPlanned('${day}','${it.meal}')">Log my portion</button>`;
 h+=`<button class="btn btn-g btn-sm" onclick="openRecipe(${r.id})">Recipe</button>${it.logged?'':`<button class="btn btn-g btn-sm" onclick="useOption('${day}','${it.meal}',null)">Clear</button>`}</div>`}
 else if(it.logged)h+=`<div class="pi-actions"><span style="color:#4ADE80;font-weight:600">Logged</span><button class="btn btn-g btn-sm" onclick="unlogMeal('${day}','${it.meal}')">Undo</button></div>`;
 else h+=`<div>About ${fmtN(it.target)} cal for this meal. Or tell the chat what you had, e.g. "chai for breakfast".</div>`;
@@ -1413,7 +1418,9 @@ async function apiJ(p,o={}){const r=await apiFetch(p,{...o,headers:{"Content-Typ
 const errText=e=>String(e&&e.message||e).replace(/^\d+:\s*/,'');
 const OK="rgba(74,222,128,0.9)",BAD="rgba(239,68,68,0.9)";
 async function loadPlan(){try{S.plan=await apiJ(`/api/plan?week=${S.logDate||getLocalDate()}`);render()}catch(e){}}
-async function loadRecipes(){try{S.recipes=(await apiJ("/api/recipes")).recipes;render()}catch(e){}}
+async function loadRecipes(){try{S.recipes=(await apiJ("/api/recipes")).recipes;render()}catch(e){}
+// Pictures for new recipes are drawn in the background: check back while any are on the way.
+clearTimeout(S.artTimer);if(S.recipes&&S.recipes.some(r=>r.art_pending)&&(S.artPolls=(S.artPolls||0)+1)<20)S.artTimer=setTimeout(()=>{if(S.tab==='recipes')loadRecipes()},15000);else S.artPolls=0}
 
 // ── Week tab ─────────────────────────────────────────
 function renderWeek(){
@@ -1562,8 +1569,9 @@ const RB_COLOR={breakfast:['#F59E0B','#B45309'],lunch:['#10B981','#047857'],dinn
 function rbArt(r){const t=r.title.toLowerCase();const e=(RB_EMOJI.find(([re])=>re.test(t))||[0,'🍽️'])[1];
 const m=['dinner','lunch','breakfast','dessert','snack'].find(x=>r.tags.includes(x));const [a,b]=RB_COLOR[m]||['#64748B','#334155'];
 return {e,bg:`linear-gradient(135deg,${a} 0%,${b} 100%)`}}
+function rbImg(r){return r.image?`<img class="rb-img" src="${esc(r.image)}" alt="" loading="lazy" onerror="this.remove()">`:''}
 function rbTile(r){const a=rbArt(r);const flag=r.estimated?'Check':r.no_cook?'No cook':r.batch?'Batch':'';
-return `<div class="rb-tile" onclick="openRecipe(${r.id})"><div class="rb-art" style="background:${a.bg}">${a.e}${flag?`<span class="rb-flag">${flag}</span>`:''}</div>
+return `<div class="rb-tile" onclick="openRecipe(${r.id})"><div class="rb-art" style="background:${a.bg}">${a.e}${rbImg(r)}${flag?`<span class="rb-flag">${flag}</span>`:''}</div>
 <div class="rb-tile-body"><div class="rb-tile-title">${esc(r.title)}</div><div class="rb-meta">${fmtN(r.per_serving.calories)} cal · ${Math.round(r.per_serving.protein)} g P${r.cook_minutes?` · ${r.cook_minutes}m`:''}</div></div></div>`}
 
 const RB_SHELVES=[
@@ -1597,7 +1605,7 @@ return h}
 // Spotlight: a different dinner each day.
 const picks=S.recipes.filter(r=>r.tags.includes('dinner')&&!r.estimated);
 if(picks.length){const today=getLocalDate();const n=[...today].reduce((a,c)=>a+c.charCodeAt(0),0);const r=picks[n%picks.length];const a=rbArt(r);
-h+=`<div class="rb-hero" style="background:${a.bg}" onclick="openRecipe(${r.id})"><div class="rb-art">${a.e}</div><div class="rb-hero-body">
+h+=`<div class="rb-hero" style="background:${a.bg}" onclick="openRecipe(${r.id})">${r.image?rbImg(r):`<div class="rb-art">${a.e}</div>`}<div class="rb-hero-body">
 <div class="rb-kicker">Tonight's pick</div><div class="rb-hero-title">${esc(r.title)}</div>
 <div class="rb-meta" style="color:rgba(255,255,255,0.8)">${fmtN(r.per_serving.calories)} cal · ${Math.round(r.per_serving.protein)} g protein per serving${r.cook_minutes?` · ⏱ ${r.cook_minutes} min`:''}${r.batch?' · batch bake':''}</div>
 <div style="display:flex;gap:8px;margin-top:12px"><button class="btn btn-green btn-sm" onclick="event.stopPropagation();useOption('${today}','dinner',${r.id})">Have it for dinner</button><button class="btn btn-g btn-sm" onclick="event.stopPropagation();openRecipe(${r.id})">See recipe</button></div></div></div>`}
@@ -1659,10 +1667,24 @@ const replace=S.draft._replaceId;delete d._replaceId;
 try{const r=replace?await apiJ(`/api/recipes/${replace}`,{method:"PUT",body:JSON.stringify({...d,estimated:false})}):await apiJ("/api/recipes",{method:"POST",body:JSON.stringify(d)});S.draft=null;closeModal();toast("Saved to recipes",OK);
 const ta=document.getElementById("recipeImport");if(ta)ta.value="";await loadRecipes();openRecipe(r.id)}catch(e){toast(errText(e),BAD)}}
 
+// Your own photo of a dish: shrunk on the phone (longest side 900 px, JPEG) before upload.
+function shrinkPhoto(file){return new Promise((res,rej)=>{const img=new Image();img.onload=()=>{const k=Math.min(1,900/Math.max(img.width,img.height));
+const c=document.createElement('canvas');c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+URL.revokeObjectURL(img.src);c.toBlob(b=>b?res(b):rej(new Error("Couldn't read that photo")),'image/jpeg',0.82)};img.onerror=()=>rej(new Error("Couldn't read that photo"));img.src=URL.createObjectURL(file)})}
+function pickRecipePhoto(id){const inp=document.createElement('input');inp.type='file';inp.accept='image/*';inp.onchange=()=>uploadRecipePhoto(id,inp.files[0]);inp.click()}
+async function uploadRecipePhoto(id,file){if(!file)return;try{const fd=new FormData();fd.append("file",await shrinkPhoto(file),"photo.jpg");
+const r=await apiFetch(`/api/recipes/${id}/photo`,{method:"POST",body:fd});const rv=await r.json();toast("Photo saved",OK);
+if(S.recipeView&&S.recipeView.id===id&&document.querySelector('.rm-pic')){S.recipeView=rv;showRecipeModal()}loadRecipes();loadDay()}catch(e){toast(errText(e),BAD)}}
+async function removeRecipePhoto(id){try{S.recipeView=await apiJ(`/api/recipes/${id}/photo`,{method:"DELETE"});showRecipeModal();loadRecipes()}catch(e){toast(errText(e),BAD)}}
+async function redrawArt(id){try{S.recipeView=await apiJ(`/api/recipes/${id}/art`,{method:"POST"});showRecipeModal();toast("Drawing a new picture. It takes about a minute.",OK);S.artPolls=0;loadRecipes()}catch(e){toast(errText(e),BAD)}}
 async function openRecipe(id){try{S.recipeView=await apiJ(`/api/recipes/${id}`);showRecipeModal()}catch(e){toast(errText(e),BAD)}}
 function myPortion(r){return (r.portions||[]).find(p=>p.user_id===currentUser.id)}
 function showRecipeModal(){const r=S.recipeView;const ps=r.per_serving;
+const a=rbArt(r);
 document.getElementById("modalContainer").innerHTML=`<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal">
+<div class="rm-pic" style="background:${a.bg}">${a.e}${rbImg(r)}
+<div class="rm-pic-actions"><button onclick="pickRecipePhoto(${r.id})">📷 ${r.has_photo?'Change photo':'Add your photo'}</button>
+${r.has_photo?`<button onclick="removeRecipePhoto(${r.id})">Remove</button>`:`<button onclick="redrawArt(${r.id})">${r.art_pending?'Drawing…':'🎨 Redraw'}</button>`}</div></div>
 <h3 style="margin-bottom:6px">${esc(r.title)}</h3>
 ${r.source?`<div class="row-sub" style="margin-bottom:8px">${esc(r.source)}</div>`:''}
 <div class="row-sub" style="margin-bottom:10px">${fmtN(ps.calories)} cal · ${ps.protein} g protein · ${ps.fiber} g fiber per serving · serves ${r.servings}</div>

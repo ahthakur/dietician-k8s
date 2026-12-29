@@ -188,6 +188,7 @@ def test_call_claude_sends_schema_and_rejects_cut_off(monkeypatch):
     sent = {}
 
     class Resp:
+        status_code = 200
         def __init__(self, data): self.data = data
         def raise_for_status(self): pass
         def json(self): return self.data
@@ -205,3 +206,22 @@ def test_call_claude_sends_schema_and_rejects_cut_off(monkeypatch):
         asyncio.run(meal_engine._call_claude("hi", schema=schema))
     assert sent["output_config"] == {"format": {"type": "json_schema", "schema": schema}}
     assert asyncio.run(meal_engine._call_claude("hi", schema=schema)) == "{}"
+
+
+def test_week_plan_schema_within_api_limits():
+    # Claude 5.5 and earlier: at most 16 fields with union types (anyOf / type lists) and 24 optional ones.
+    unions, optional = [], []
+
+    def walk(node, path="$"):
+        if isinstance(node, dict):
+            if "anyOf" in node or isinstance(node.get("type"), list):
+                unions.append(path)
+            if node.get("type") == "object":
+                optional.extend(k for k in node["properties"] if k not in node["required"])
+            for k, v in node.items():
+                walk(v, f"{path}.{k}")
+        elif isinstance(node, list):
+            for v in node:
+                walk(v, path)
+    walk(meal_engine.WEEK_PLAN_SCHEMA)
+    assert len(unions) <= 16 and len(optional) <= 24, (unions, optional)

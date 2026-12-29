@@ -188,6 +188,19 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_recipes_household ON recipes(household_id);
 
+        -- A recipe's picture: kind 'art' (drawn by Claude, SVG) or 'photo' (taken by the user,
+        -- JPEG). version goes up on every change so image URLs can be cached forever.
+        CREATE TABLE IF NOT EXISTS recipe_images (
+            recipe_id INTEGER NOT NULL,
+            household_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            data BLOB NOT NULL,
+            version INTEGER DEFAULT 1,
+            updated_at TEXT DEFAULT (datetime('now')),
+            PRIMARY KEY (recipe_id, kind)
+        );
+
         -- One meal plan per household per week (week_start = Monday). JSON columns hold the
         -- generated plan, grocery list (with checked state) and prep-day schedule.
         CREATE TABLE IF NOT EXISTS meal_plans (
@@ -844,9 +857,56 @@ def list_recipes(household_id):
 def delete_recipe(household_id, recipe_id):
     conn = get_conn()
     cur = conn.execute("DELETE FROM recipes WHERE id = ? AND household_id = ?", (recipe_id, household_id))
+    if cur.rowcount:
+        conn.execute("DELETE FROM recipe_images WHERE recipe_id = ? AND household_id = ?", (recipe_id, household_id))
     conn.commit()
     conn.close()
     return cur.rowcount > 0
+
+
+def set_recipe_image(household_id, recipe_id, kind, mime, data):
+    """Store a recipe's art or photo. False if the recipe isn't in this household."""
+    conn = get_conn()
+    if not conn.execute("SELECT 1 FROM recipes WHERE id = ? AND household_id = ?", (recipe_id, household_id)).fetchone():
+        conn.close()
+        return False
+    conn.execute(
+        "INSERT INTO recipe_images (recipe_id, household_id, kind, mime, data) VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(recipe_id, kind) DO UPDATE SET mime = excluded.mime, data = excluded.data, "
+        "version = version + 1, updated_at = datetime('now')",
+        (recipe_id, household_id, kind, mime, data))
+    conn.commit()
+    conn.close()
+    return True
+
+
+def get_recipe_image(household_id, recipe_id, kind):
+    conn = get_conn()
+    row = conn.execute("SELECT mime, data, version FROM recipe_images WHERE recipe_id = ? AND household_id = ? AND kind = ?",
+                       (recipe_id, household_id, kind)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def delete_recipe_image(household_id, recipe_id, kind):
+    conn = get_conn()
+    cur = conn.execute("DELETE FROM recipe_images WHERE recipe_id = ? AND household_id = ? AND kind = ?",
+                       (recipe_id, household_id, kind))
+    conn.commit()
+    conn.close()
+    return cur.rowcount > 0
+
+
+def recipe_image_versions(household_id):
+    """{recipe_id: {kind: version}} for the household's pictures (no image data)."""
+    conn = get_conn()
+    rows = conn.execute("SELECT recipe_id, kind, version FROM recipe_images WHERE household_id = ?",
+                        (household_id,)).fetchall()
+    conn.close()
+    out = {}
+    for r in rows:
+        out.setdefault(r["recipe_id"], {})[r["kind"]] = r["version"]
+    return out
 
 
 def get_household_members(user_id):

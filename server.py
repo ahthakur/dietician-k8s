@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, UploadFile, File, HTTPException, Request, Depends
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from pydantic import BaseModel, Field
@@ -682,7 +682,35 @@ async def import_recipe_photo(request: Request, file: UploadFile = File(...)):
 @app.get("/api/recipes")
 async def get_recipes(request: Request, query: Optional[str] = None, tag: Optional[str] = None):
     user_id = require_auth(request)
+    recipes.ensure_art(user_id)        # draws pictures for new recipes, in the background
     return recipes.list_recipes(user_id, query, tag)
+
+@app.get("/api/recipes/{recipe_id}/image/{kind}")
+async def recipe_image(recipe_id: int, kind: str, request: Request):
+    user_id = require_auth(request)
+    img = _tool404(recipes.get_image, user_id, recipe_id, kind)
+    # The URL carries the version, so the picture can be cached; the CSP keeps an SVG inert even
+    # if it's opened on its own.
+    return Response(content=img["data"], media_type=img["mime"], headers={
+        "Cache-Control": "private, max-age=31536000, immutable",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        "X-Content-Type-Options": "nosniff"})
+
+@app.post("/api/recipes/{recipe_id}/photo")
+async def recipe_photo(recipe_id: int, request: Request, file: UploadFile = File(...)):
+    user_id = require_auth(request)
+    data = await file.read(recipes.MAX_PHOTO + 1)
+    return _tool404(recipes.set_photo, user_id, recipe_id, data)
+
+@app.delete("/api/recipes/{recipe_id}/photo")
+async def recipe_photo_delete(recipe_id: int, request: Request):
+    user_id = require_auth(request)
+    return _tool404(recipes.remove_photo, user_id, recipe_id)
+
+@app.post("/api/recipes/{recipe_id}/art")
+async def recipe_redraw(recipe_id: int, request: Request):
+    user_id = require_auth(request)
+    return _tool404(recipes.redraw_art, user_id, recipe_id)
 
 @app.post("/api/recipes")
 async def create_recipe(request: Request):
