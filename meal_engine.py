@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Optional, List
 
 import json
+import re
 import logging
 import httpx
 
@@ -46,6 +47,10 @@ def _as_turns(history, prompt):
     return turns
 
 
+# The model may think before answering, and thinking counts against max_tokens.
+THINKING_ROOM = 2000
+
+
 def _reply_text(data):
     """The reply's text. The model may put a thinking block before the text block."""
     text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
@@ -61,7 +66,7 @@ async def _call_claude(prompt: str, system: str = "", max_tokens: int = 1500, hi
         "anthropic-version": "2023-06-01",
     }
     messages = _as_turns(history, prompt)
-    body = {"model": MODEL, "max_tokens": max_tokens, "messages": messages}
+    body = {"model": MODEL, "max_tokens": max_tokens + THINKING_ROOM, "messages": messages}
     if system:
         body["system"] = system
     async with httpx.AsyncClient(timeout=timeout) as client:
@@ -77,7 +82,7 @@ async def _call_claude_vision(image_b64: str, media_type: str, prompt: str, max_
         "anthropic-version": "2023-06-01",
     }
     body = {
-        "model": MODEL, "max_tokens": max_tokens,
+        "model": MODEL, "max_tokens": max_tokens + THINKING_ROOM,
         "messages": [{"role": "user", "content": [
             {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": image_b64}},
             {"type": "text", "text": prompt},
@@ -209,12 +214,36 @@ RULES:
 - Always respond with valid JSON only, no markdown fences, no extra text."""
 
     history = get_recent_chat(user_id, str(plan_date))
-    raw = await _call_claude(message, system=system_prompt, history=history)
+    raw = await _call_claude(message, system=system_prompt, history=history, max_tokens=2500)
+    return parse_chat_reply(raw)
+
+
+def parse_chat_reply(raw):
+    """The chat reply as a dict. Tolerates text around the JSON and a reply cut off mid-message,
+    so the person never sees raw JSON."""
     cleaned = raw.replace("```json", "").replace("```", "").strip()
-    try:
-        return json.loads(cleaned)
-    except json.JSONDecodeError:
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start >= 0 and end > start:
+        try:
+            out = json.loads(cleaned[start:end + 1])
+            if isinstance(out, dict) and out.get("type"):
+                return out
+        except json.JSONDecodeError:
+            pass
+    if start < 0:
         return {"type": "chat", "message": cleaned}
+    # Broken JSON: pull out the type and as much of the message as there is.
+    kind = re.search(r'"type"\s*:\s*"(\w+)"', cleaned)
+    msg = re.search(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)', cleaned, re.S)
+    kind = kind.group(1) if kind and kind.group(1) in ("suggest", "chat") else "chat"
+    if not msg:
+        return {"type": "chat", "message": "Sorry, I lost my train of thought. Please ask again."}
+    body = re.sub(r'\\u?[0-9a-fA-F]{0,3}$|\\$', "", msg.group(1))
+    try:
+        text = json.loads(f'"{body}"')
+    except json.JSONDecodeError:
+        text = body.replace("\\n", "\n").replace('\\"', '"')
+    return {"type": kind, "message": text.strip()}
 
 
 async def generate_meal_ideas(user_id: str, meal_type: str = "dinner", servings: int = 2, cuisine: str = "", plan_date: Optional[date] = None) -> list:

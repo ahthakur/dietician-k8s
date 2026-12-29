@@ -76,3 +76,19 @@ def test_reply_text_without_text_raises():
     from meal_engine import _reply_text
     with pytest.raises(ValueError):
         _reply_text({"content": [{"type": "thinking", "thinking": ""}], "stop_reason": "max_tokens"})
+
+
+def test_parse_chat_reply_cut_off_message():
+    from meal_engine import parse_chat_reply
+    raw = '{"type": "suggest", "message": "Plan for Wednesday:\\n\\nBREAKFAST: chilla, about 470 cal.\\n\\nLUNCH: chicken cur'
+    out = parse_chat_reply(raw)
+    assert out["type"] == "suggest"
+    assert out["message"].startswith("Plan for Wednesday:\n\nBREAKFAST")
+    assert "{" not in out["message"] and "\\n" not in out["message"]
+
+
+def test_parse_chat_reply_text_around_json_and_plain_text():
+    from meal_engine import parse_chat_reply
+    assert parse_chat_reply('Sure!\n{"type": "chat", "message": "hi"}') == {"type": "chat", "message": "hi"}
+    assert parse_chat_reply("just words") == {"type": "chat", "message": "just words"}
+    assert parse_chat_reply('{"type":"log","description":"eggs","calories":150,"protein":12,"fiber":0}')["type"] == "log"
