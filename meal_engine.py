@@ -46,7 +46,7 @@ def _as_turns(history, prompt):
     return turns
 
 
-async def _call_claude(prompt: str, system: str = "", max_tokens: int = 1500, history=None) -> str:
+async def _call_claude(prompt: str, system: str = "", max_tokens: int = 1500, history=None, timeout: float = 60) -> str:
     headers = {
         "Content-Type": "application/json",
         "x-api-key": ANTHROPIC_API_KEY,
@@ -56,7 +56,7 @@ async def _call_claude(prompt: str, system: str = "", max_tokens: int = 1500, hi
     body = {"model": MODEL, "max_tokens": max_tokens, "messages": messages}
     if system:
         body["system"] = system
-    async with httpx.AsyncClient(timeout=60) as client:
+    async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(API_URL, json=body, headers=headers)
         resp.raise_for_status()
         data = resp.json()
@@ -457,5 +457,43 @@ async def extract_recipe(text: str = "", image_b64: str = "", media_type: str = 
                                         + "\n\nThe recipe is in the image (a screenshot, card or cookbook page).",
                                         max_tokens=4000)
     else:
-        raw = await _call_claude(text[:24000], system=RECIPE_SCHEMA_PROMPT, max_tokens=4000)
+        raw = await _call_claude(text[:24000], system=RECIPE_SCHEMA_PROMPT, max_tokens=4000, timeout=120)
+    return _parse_recipe_json(raw)
+
+
+# ── Weekly meal plan ────────────────────────────
+
+WEEK_PLAN_PROMPT = """You plan a week of home cooking for a household trying to lose 1 lb a week each without
+feeling deprived. They cook mostly once a week (the cook/bake day) and eat together. The app sizes each person's
+portion from their own calorie budget, so you only choose WHICH dish goes in each meal slot.
+
+Respond with ONLY this JSON (no markdown fences, no extra text):
+{"meals": {"monday": {"breakfast": 12, "lunch": 7, "dinner": 9}, "tuesday": {...}, ... "sunday": {...}},
+ "prep": [{"title": "Bake the chicken traybake", "detail": "what to do, oven temp, what can share the oven",
+           "minutes": 45}],
+ "new_recipes": [],
+ "notes": "one or two sentences on the plan"}
+
+Rules:
+- Use recipe ids from the library. Use 3-5 different dishes in the week and repeat them: batch cooking.
+  Prefer dishes that share ingredients so the grocery list stays short.
+- Put bakes and batch dishes on the cook day's prep. Cooked food keeps about 4 days in the fridge: in the prep
+  steps, say which portions to freeze for later in the week (Thursday on), or suggest a short midweek top-up.
+- Respect food preferences. Favour high-protein, high-fiber dishes; on a day after drinks favour light,
+  high-protein, high-fiber dishes.
+- A meal slot with a planned night out or dinner out: use null for that slot.
+- prep: the cook-day schedule in order (what first, what shares the oven, cooling, dividing and storing), 4-10 steps.
+- If the library has fewer than {need} suitable recipes, add new ones to "new_recipes" (same format as below,
+  plus "ref": "new1", "new2"...) and use the ref string in "meals". Otherwise leave new_recipes empty.
+  New recipe format: {"ref": "new1", "title": "...", "servings": 4,
+   "ingredients": [{"name": "...", "amount": "...", "grams": 0, "aisle": "produce|protein|dairy|grains|bakery|pantry|spices|frozen|other",
+                    "calories": 0, "protein": 0, "fiber": 0}],
+   "steps": ["..."], "tags": ["dinner", "bake", "high-protein"]}
+  Give accurate per-ingredient calories/protein/fiber (standard nutrition data)."""
+
+
+async def generate_week_plan(context: str, library_size: int) -> dict:
+    need = 4
+    prompt = WEEK_PLAN_PROMPT.replace("{need}", str(need))
+    raw = await _call_claude(context, system=prompt, max_tokens=8000 if library_size < need else 3000, timeout=180)
     return _parse_recipe_json(raw)

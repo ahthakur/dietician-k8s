@@ -258,6 +258,7 @@ def init_db():
         "ALTER TABLE users ADD COLUMN birth_year INTEGER DEFAULT 0",
         "ALTER TABLE users ADD COLUMN height_cm REAL DEFAULT 0",
         "ALTER TABLE users ADD COLUMN usual_events TEXT DEFAULT '[]'",
+        "ALTER TABLE users ADD COLUMN plan_prefs TEXT DEFAULT '{}'",
     ]:
         try:
             conn.execute(col_sql)
@@ -869,6 +870,30 @@ def set_grocery(household_id, week_start, grocery):
     conn.commit()
     conn.close()
     return cur.rowcount > 0
+
+
+def get_plan_prefs(user_id):
+    user = get_user(user_id) or {}
+    try:
+        prefs = json.loads(user.get("plan_prefs") or "{}")
+    except ValueError:
+        prefs = {}
+    return prefs if isinstance(prefs, dict) else {}
+
+def set_plan_prefs(user_id, prefs):
+    conn = get_conn()
+    conn.execute("UPDATE users SET plan_prefs = ?, updated_at = datetime('now') WHERE google_id = ?",
+                 (json.dumps(prefs), user_id))
+    conn.commit()
+    conn.close()
+
+def get_meal_refs(user_id, log_date):
+    """meal_ref values of the day's food entries (to see which planned meals were logged)."""
+    conn = get_conn()
+    rows = conn.execute("SELECT meal_ref FROM food_log WHERE user_id = ? AND log_date = ? AND meal_ref != ''",
+                        (user_id, log_date)).fetchall()
+    conn.close()
+    return {r["meal_ref"] for r in rows}
 
 
 def update_user_body(google_id, sex=None, birth_year=None, height_cm=None):

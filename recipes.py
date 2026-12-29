@@ -116,12 +116,26 @@ def per_serving(r):
             "fiber": round(r["fiber"] / s, 1)}
 
 
+def day_budget(user_id, day):
+    """A person's calorie budget for a day: the live budget for today and later days,
+    or (for a past day) burn minus the usual daily share of the deficit."""
+    today = get_user_today(user_id)
+    if today <= day:
+        # Seen from today, so later days include events and what's already eaten this week.
+        w = energy.week_summary(user_id, today)
+        x = next((x for x in w["days"] if x["date"] == day and "budget" in x), None)
+        if x:
+            return x["budget"]
+    w = energy.week_summary(user_id, day)
+    if w["today"]:
+        return w["today"]["budget"]
+    return (db.get_user(user_id) or {}).get("calories_max", 2000)   # vacation day
+
+
 def meal_target(user_id, meal, day=None):
     """Calories one person should aim for at a meal, from that day's budget."""
     day = day or get_user_today(user_id)
-    t = energy.week_summary(user_id, day)["today"]
-    budget = t["budget"] if t else (db.get_user(user_id) or {}).get("calories_max", 2000)
-    return round(budget * MEAL_SHARE.get(meal, MEAL_SHARE["dinner"]))
+    return round(day_budget(user_id, day) * MEAL_SHARE.get(meal, MEAL_SHARE["dinner"]))
 
 
 def portion_for(r, calories):
@@ -186,10 +200,13 @@ def update_recipe(user_id, recipe_id, changes):
     return get_recipe(user_id, recipe_id)
 
 
-def set_cooked_weight(user_id, recipe_id, grams):
-    g = _f(grams, 1, 30000, "grams")
+def set_cooked_weight(user_id, recipe_id, grams, batches=1):
+    """Weight of the finished dish. If the recipe was scaled (e.g. made 2x on prep day),
+    pass batches=2: the weight is stored per single recipe."""
+    g = _f(grams, 1, 60000, "grams")
+    b = _f(batches or 1, 0.25, 10, "batches")
     _get(user_id, recipe_id)
-    db.update_recipe(_household(user_id), int(recipe_id), cooked_weight_g=g)
+    db.update_recipe(_household(user_id), int(recipe_id), cooked_weight_g=round(g / b))
     return get_recipe(user_id, recipe_id)
 
 
@@ -199,23 +216,24 @@ def delete_recipe(user_id, recipe_id):
     return {"deleted": int(recipe_id)}
 
 
-def log_recipe_portion(user_id, recipe_id, grams=None, servings=None, date=None, source="recipe"):
-    """Log a portion of a recipe by weight (needs the cooked weight) or by servings."""
+def log_recipe_portion(user_id, recipe_id, grams=None, servings=None, date=None, source="recipe", meal=None):
+    """Log a portion of a recipe by weight (needs the cooked weight) or by servings.
+    `meal` marks which planned meal it was (meal_ref recipe:<id>:<meal>)."""
     r = _get(user_id, recipe_id)
     day = _resolve_date(user_id, date)
     if grams:
         if not r["cooked_weight_g"]:
             raise ToolError("Weigh the finished dish first (set_cooked_weight), or log by servings.")
-        g = _f(grams, 1, r["cooked_weight_g"], "grams")
+        g = _f(grams, 1, r["cooked_weight_g"] * 10, "grams")
         fraction, label = g / r["cooked_weight_g"], f"{g:g} g"
     elif servings:
-        sv = _f(servings, 0.1, r["servings"], "servings")
+        sv = _f(servings, 0.1, r["servings"] * 10, "servings")
         fraction, label = sv / r["servings"], f"{sv:g} serving" + ("" if sv == 1 else "s")
     else:
         raise ToolError("Give grams or servings.")
     db.add_food_log_entry(day, user_id, f"{r['title']} ({label})"[:120], round(fraction * r["calories"]),
                           round(fraction * r["protein"]), round(fraction * r["fiber"]), source=source,
-                          meal_ref=f"recipe:{r['id']}")
+                          meal_ref=f"recipe:{r['id']}" + (f":{meal}" if meal in MEAL_SHARE else ""))
     return {"logged": {"recipe_id": r["id"], "portion": label, "calories": round(fraction * r["calories"])},
             "day": _day_summary(user_id, day)}
 

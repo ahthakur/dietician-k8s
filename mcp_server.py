@@ -23,6 +23,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
 import mcp_auth
+import planner
 import recipes
 import tools
 from config import BASE_URL
@@ -245,10 +246,11 @@ def save_recipe(recipe: RecipeInput) -> dict:
 
 
 @mcp.tool(annotations=WRITE)
-def set_cooked_weight(recipe_id: int, grams: float) -> dict:
+def set_cooked_weight(recipe_id: int, grams: float, batches: float = 1) -> dict:
     """Record the weight of the whole finished dish (after baking/cooking, without the
-    pan). Portions then come in grams for the kitchen scale."""
-    return _call(recipes.set_cooked_weight, recipe_id, grams)
+    pan). If they made more than one batch (e.g. 2x the recipe), pass batches. Portions
+    then come in grams for the kitchen scale."""
+    return _call(recipes.set_cooked_weight, recipe_id, grams, batches)
 
 
 @mcp.tool(annotations=WRITE)
@@ -261,6 +263,22 @@ def log_recipe_portion(recipe_id: int, grams: float | None = None, servings: flo
 
 
 # Planning the week
+
+@mcp.tool(annotations=READ)
+def get_meal_plan(week: DateArg = None) -> dict:
+    """Get the household's meal plan for the week containing `week` (default this week):
+    each day's breakfast/lunch/dinner with this user's portion (sized to their budget;
+    grams if the dish was weighed) and whether it's logged, the batch recipes with how
+    much to make, the grocery list and the prep-day schedule. Plans are made in the app."""
+    return _call(planner.get_plan, week)
+
+
+@mcp.tool(annotations=WRITE)
+def log_planned_meal(date: str, meal: Literal["breakfast", "lunch", "dinner"]) -> dict:
+    """Log this user's planned portion of a meal from the meal plan ("had the planned
+    lunch"). Uses grams if the dish was weighed, else servings."""
+    return _call(planner.log_planned_meal, date, meal)
+
 
 @mcp.tool(annotations=WRITE)
 def plan_event(label: str, calories: int, date: DateArg = None) -> dict:

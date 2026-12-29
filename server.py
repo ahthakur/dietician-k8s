@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 import tools
 import recipes
+import planner
 import meal_engine
 import mcp_auth
 import mcp_server
@@ -562,6 +563,7 @@ class RecipeLogRequest(BaseModel):
 
 class CookedWeightRequest(BaseModel):
     grams: float
+    batches: float = 1
 
 
 async def _draft_from(user_id, text="", image_b64="", media_type="", source=""):
@@ -621,7 +623,7 @@ async def edit_recipe(recipe_id: int, request: Request):
 @app.put("/api/recipes/{recipe_id}/cooked-weight")
 async def cooked_weight(recipe_id: int, req: CookedWeightRequest, request: Request):
     user_id = require_auth(request)
-    return _tool404(recipes.set_cooked_weight, user_id, recipe_id, req.grams)
+    return _tool404(recipes.set_cooked_weight, user_id, recipe_id, req.grams, req.batches)
 
 @app.post("/api/recipes/{recipe_id}/log")
 async def log_recipe(recipe_id: int, req: RecipeLogRequest, request: Request):
@@ -633,6 +635,71 @@ async def log_recipe(recipe_id: int, req: RecipeLogRequest, request: Request):
 async def remove_recipe(recipe_id: int, request: Request):
     user_id = require_auth(request)
     return _tool404(recipes.delete_recipe, user_id, recipe_id)
+
+
+# ── Meal plan ────────────────────────────────────
+
+class PlanGenerateRequest(BaseModel):
+    week_start: Optional[str] = None
+    notes: str = Field("", max_length=500)
+
+class PlanSlotRequest(BaseModel):
+    date: str
+    meal: str
+    recipe_id: Optional[int] = None
+
+class GroceryCheckRequest(BaseModel):
+    week_start: str
+    name: str
+    checked: bool
+
+class PlanLogRequest(BaseModel):
+    date: str
+    meal: str
+
+class PlanPrefsRequest(BaseModel):
+    foods: Optional[str] = Field(None, max_length=500)
+    bake_day: Optional[int] = None
+    meals: Optional[list] = None
+
+
+@app.get("/api/plan")
+async def get_plan_route(request: Request, week: Optional[str] = None):
+    user_id = require_auth(request)
+    return _tool(planner.get_plan, user_id, week)
+
+@app.post("/api/plan/generate")
+async def generate_plan(req: PlanGenerateRequest, request: Request):
+    user_id = require_auth(request)
+    if not ANTHROPIC_API_KEY:
+        raise HTTPException(status_code=500, detail="ANTHROPIC_API_KEY not configured")
+    try:
+        return await planner.generate(user_id, req.week_start, req.notes)
+    except tools.ToolError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.exception(f"Meal plan failed for {user_id}: {e}")
+        raise HTTPException(status_code=502, detail="Couldn't make a plan this time. Try again.")
+
+@app.put("/api/plan/slot")
+async def plan_slot(req: PlanSlotRequest, request: Request):
+    user_id = require_auth(request)
+    return _tool(planner.set_slot, user_id, req.date, req.meal, req.recipe_id)
+
+@app.put("/api/plan/grocery")
+async def plan_grocery(req: GroceryCheckRequest, request: Request):
+    user_id = require_auth(request)
+    return _tool(planner.check_grocery, user_id, req.week_start, req.name, req.checked)
+
+@app.post("/api/plan/log")
+async def plan_log(req: PlanLogRequest, request: Request):
+    user_id = require_auth(request)
+    return _tool(planner.log_planned_meal, user_id, req.date, req.meal)
+
+@app.put("/api/plan/prefs")
+async def plan_prefs(req: PlanPrefsRequest, request: Request):
+    user_id = require_auth(request)
+    return _tool(planner.set_prefs, user_id, req.foods, req.bake_day, req.meals)
 
 
 class ClientErrorReport(BaseModel):
