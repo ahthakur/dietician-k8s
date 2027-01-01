@@ -61,8 +61,8 @@ def attach(household_id, entries=None, items=None):
     for it in items or []:
         if it.get("kind") == "routine":
             it["image"] = match_food(it.get("name"), index)
-        elif it.get("recipe"):
-            it["image"] = recipe_image_url(it["recipe"]["id"], versions)
+        elif it.get("recipe") or it.get("suggestion"):
+            it["image"] = recipe_image_url((it.get("recipe") or it["suggestion"])["id"], versions)
         for h in it.get("had_instead") or []:
             h["image"] = match_food(h.get("description"), index)
 

@@ -297,3 +297,22 @@ def test_food_with_no_meal_goes_to_snack(client, claude, day):
     client.post("/api/food-log", json={"date": today, "description": "toast", "calories": 150, "protein": 5,
                                        "source": "photo", "meal": "lunch"})
     assert meal(planner.get_day("alice", today), "lunch")["had_instead"][0]["description"] == "toast"
+
+
+def test_week_plan_dishes_are_suggestions_until_picked(day):
+    today, salad, bake, oats = day
+    hh = db.get_fridge_id("alice")
+    stored = db.get_meal_plan(hh, planner.week_start_of(today))
+    for sl in stored["plan"]["meals"][today].values():        # as Plan my week leaves them
+        if sl:
+            sl.pop("picked", None)
+    db.save_meal_plan(hh, planner.week_start_of(today), stored["plan"], stored["grocery"], stored["prep"])
+    d = planner.get_day("alice", today)
+    lunch = meal(d, "lunch")
+    assert lunch["recipe"] is None and lunch["suggestion"]["id"] == salad and lunch["portion"]
+    assert d["cook_minutes"] == 0                             # nothing chosen, nothing to cook yet
+    planner.set_slot("bob", today, "dinner", bake)            # picking it (anyone in the house) chooses it
+    assert meal(planner.get_day("alice", today), "dinner")["recipe"]["id"] == bake
+    planner.log_planned_meal("alice", today, "lunch")         # logging the suggestion takes it too
+    lunch = meal(planner.get_day("alice", today), "lunch")
+    assert lunch["logged"] and lunch["recipe"]["id"] == salad

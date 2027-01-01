@@ -473,7 +473,8 @@ def set_slot(user_id, day, meal, recipe_id=None):
         if not r:
             raise ToolError(f"No recipe with id {recipe_id}.")
         members = db.get_household_members(user_id)
-        stored["plan"]["meals"][day][meal] = {"recipe_id": r["id"], "title": r["title"],
+        # picked: chosen by someone, not just suggested by the week plan (Today shows those empty).
+        stored["plan"]["meals"][day][meal] = {"recipe_id": r["id"], "title": r["title"], "picked": True,
                                               "portions": _portions(members, r, meal, day)}
     _recompute(stored["plan"], {r["id"]: r for r in db.list_recipes(hh)})
     grocery = build_grocery(user_id, stored["plan"], stored["grocery"])
@@ -499,9 +500,10 @@ def log_planned_meal(user_id, day, meal):
     """Log this user's portion of a planned meal: by grams if the dish was weighed, else servings."""
     d = get_day(user_id, day)
     slot = next((x for x in d["items"] if x["kind"] == "meal" and x["meal"] == meal), None)
-    if not slot or not slot.get("recipe"):
+    dish = slot and (slot.get("recipe") or slot.get("suggestion"))    # logging a suggestion takes it
+    if not dish:
         raise ToolError("Nothing planned for that meal.")
-    slot = {"recipe_id": slot["recipe"]["id"], "my_portion": slot["portion"]}
+    slot = {"recipe_id": dish["id"], "my_portion": slot["portion"]}
     p = slot["my_portion"]
     if p.get("grams"):
         return recipes.log_recipe_portion(user_id, slot["recipe_id"], grams=p["grams"], date=day, meal=meal)
@@ -512,6 +514,9 @@ def log_planned_meal(user_id, day, meal):
 
 def get_day(user_id, day=None):
     """One person's day: routine items and planned meals in order, what's logged, and portions.
+
+    A dish the week plan chose is only a "suggestion" until someone picks it (set_slot) or logs
+    it; until then the meal shows empty with the suggestion offered first.
 
     Portions of meals not yet eaten share what's left of the day's budget after everything
     logged and the routine items still to come, so an extra snack or a shake makes the rest
@@ -566,13 +571,18 @@ def get_day(user_id, day=None):
     bake_day = wd == prefs["bake_day"] if not plan else wd == plan.get("bake_day", 6)
     members = [x for x in db.get_household_members(user_id) if x["google_id"] != user_id]
     items = []
+    def chosen(m, sl):
+        return bool(sl and (sl.get("picked") or f"recipe:{sl['recipe_id']}:{m}" in refs))
     for m in meals:
         sl = slots.get(m)
         r = lib.get(sl["recipe_id"]) if sl else None
         row = {"kind": "meal", "key": m, "meal": m, "label": m.title(), "logged": meal_logged(m),
-               "target": round(target[m]), "recipe": None, "portion": None, "others": [],
+               "target": round(target[m]), "recipe": None, "suggestion": None, "portion": None, "others": [],
                "had_instead": instead.get(m, [])}
-        if r:
+        if r and not chosen(m, sl):
+            row["suggestion"] = {**recipes.summary(r), "batch": r["id"] in batch}
+            row["portion"] = recipes.portion_for(r, target[m])
+        elif r:
             row["recipe"] = {**recipes.summary(r), "batch": r["id"] in batch}
             row["portion"] = recipes.portion_for(r, target[m])
             row["others"] = [{"name": (x.get("name") or "").split(" ")[0],
@@ -580,7 +590,7 @@ def get_day(user_id, day=None):
         items.append(row)
     pos = {k: i for i, k in enumerate(DAY_ORDER)}
     items = sorted(routine + items, key=lambda x: pos[x["when"] if x["kind"] == "routine" else x["meal"]])
-    fresh = 0 if bake_day else _fresh_minutes(slots, lib, batch)
+    fresh = 0 if bake_day else _fresh_minutes({m: sl for m, sl in slots.items() if chosen(m, sl)}, lib, batch)
     import photos
     photos.attach(hh, items=items)
     return {"date": day, "budget": budget, "eaten": totals, "left": round(budget - totals["calories"]),
@@ -613,7 +623,7 @@ def meal_options(user_id, day, meal, limit=3):
     stored = db.get_meal_plan(hh, week_start_of(day))
     batch = _batch_ids(stored["plan"] if stored else {"batch": None}, lib)
     slot = next((x for x in d["items"] if x["kind"] == "meal" and x["meal"] == meal), None)
-    current = (slot or {}).get("recipe") or {}
+    current = (slot or {}).get("recipe") or (slot or {}).get("suggestion") or {}
     target = (slot or {}).get("target") or recipes.meal_target(user_id, meal, day)
     others = {x["recipe"]["id"]: x["recipe"] for x in d["items"] if x["kind"] == "meal" and x.get("recipe")
               and x["meal"] != meal}

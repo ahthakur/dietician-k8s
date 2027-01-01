@@ -165,6 +165,9 @@ def _plan_context(user_id, plan_date):
             p = it["portion"]
             lines.append(f"- {it['label']}: {it['recipe']['title']} (recipe {it['recipe']['id']}), your portion "
                          f"{p['calories']} cal / {p['protein']} g protein [{state}]")
+        elif it.get("suggestion"):
+            lines.append(f"- {it['label']}: not chosen yet; the week plan suggests {it['suggestion']['title']} "
+                         f"(recipe {it['suggestion']['id']}), about {it['target']} cal [{state}]")
         else:
             lines.append(f"- {it['label']}: nothing planned, about {it['target']} cal [{state}]")
     lib = [r for r in db_list_recipes(user_id) if not r.get("estimated")][:120]

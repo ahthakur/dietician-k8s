@@ -37,6 +37,7 @@ applyTheme();matchMedia('(prefers-color-scheme: light)').addEventListener('chang
 --blue:#38BDF8;--blue-rgb:56,189,248;--blue-d:#0284C7;
 --violet:#A78BFA;--violet-rgb:167,139,250;
 --orange:#FB923C;--orange-rgb:251,146,60;
+--gold:#FFD23F;--gold-rgb:255,210,63;--teal:#3CC4BD;
 color-scheme:dark;
 }
 [data-theme=light]{
@@ -49,6 +50,7 @@ color-scheme:dark;
 --blue:#0284C7;--blue-rgb:2,132,199;--blue-d:#0369A1;
 --violet:#7C3AED;--violet-rgb:124,58,237;
 --orange:#EA580C;--orange-rgb:234,88,12;
+--gold:#E6B800;--gold-rgb:230,184,0;--teal:#1E8C86;
 color-scheme:light;
 }
 *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -389,6 +391,22 @@ body{transition:background-color 200ms}
 [data-theme=light] .modal-bg{backdrop-filter:blur(2px)}
 [data-theme=light] .toast{color:#fff}
 .theme-opts{display:flex;gap:6px}.theme-opts .chip{flex:1;justify-content:center;padding:9px 10px}
+
+/* ── Flip7 touches: state on the left edge, gold for "your move", a celebration ── */
+.pi,.row{position:relative}
+.pi::before,.row.acc::before{content:'';position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--acc,transparent);border-radius:var(--radius-sm) 0 0 var(--radius-sm)}
+.sec-title{border-bottom:2px dashed var(--border);padding-bottom:7px}
+.btn-gold{background:linear-gradient(180deg,#FFE47A 0%,#FFD23F 55%,#E6B800 100%);color:#3B2F00;border:none;border-radius:999px;font-weight:700;box-shadow:0 4px 14px rgba(var(--gold-rgb),0.4);position:relative;overflow:hidden}
+.btn-gold:active{transform:scale(0.95)}
+.sug-line{font-size:12px;color:var(--gold);font-weight:600;margin-top:2px}
+[data-theme=light] .sug-line{color:#9A7400}
+.sug-card{display:flex;gap:12px;align-items:center;padding:10px;border-radius:var(--radius-sm);border:1px solid rgba(var(--gold-rgb),0.45);background:rgba(var(--gold-rgb),0.08);margin:4px 0 2px}
+.sug-card img,.sug-card .sug-emoji{width:54px;height:54px;border-radius:10px;object-fit:cover;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:26px;background:rgba(var(--ink),0.06)}
+.week-strip.won{border-color:rgba(var(--gold-rgb),0.7);box-shadow:0 4px 20px rgba(var(--gold-rgb),0.35);animation:glowPulse 2s ease-in-out infinite}
+@keyframes glowPulse{0%,100%{box-shadow:0 4px 16px rgba(var(--gold-rgb),0.25)}50%{box-shadow:0 4px 24px rgba(var(--gold-rgb),0.5)}}
+.confetti{position:fixed;top:-20px;z-index:200;pointer-events:none;border-radius:2px;animation:confettiFall var(--d,3.6s) cubic-bezier(.2,.6,.4,1) forwards}
+@keyframes confettiFall{to{transform:translate(var(--x,0),110vh) rotate(var(--r,540deg));opacity:0.9}}
+@media (prefers-reduced-motion: reduce){.confetti,.week-strip.won{animation:none}}
 </style>
 </head>
 <body>
@@ -593,8 +611,9 @@ h+=`<div class="hero">
 
 // The week in one line
 if(w&&wt){const pct=Math.max(0,Math.min(100,w.banked/(w.goal||1)*100));
-h+=`<div class="week-strip" onclick="setTab('week')"><div class="ws-top"><span>This week's deficit</span><span><b>${fmtN(w.banked)}</b> / ${fmtN(w.goal)} · ${w.days_left} day${w.days_left===1?'':'s'} left ›</span></div><div class="ws-bar"><div style="width:${pct}%"></div></div>
-${wt.floor_applied?`<div class="wk-warn">Budget held at your ${fmtN(w.floor)} cal minimum: this week will fall a bit short.</div>`:''}
+const won=w.goal>0&&w.banked>=w.goal;if(won)celebrateWeek(w.week_start,w.goal);
+h+=`<div class="week-strip ${won?'won':''}" onclick="setTab('week')"><div class="ws-top"><span>${won?'🏆 Week goal reached':"This week's deficit"}</span><span><b>${fmtN(w.banked)}</b> / ${fmtN(w.goal)} · ${w.days_left} day${w.days_left===1?'':'s'} left ›</span></div><div class="ws-bar"><div style="width:${pct}%"></div></div>
+${wt.floor_applied&&!won?`<div class="wk-warn">Budget held at your ${fmtN(w.floor)} cal minimum: this week will fall a bit short.</div>`:''}
 ${!w.profile_complete?`<div class="wk-warn" onclick="event.stopPropagation();showProfileMenu()">Add sex, birth year and height in Profile for an accurate burn ›</div>`:''}</div>`;
 const y=w.days.find(d=>d.date===addDays(wt.date,-1));
 if(y&&y.missing&&y.missing.length)h+=`<div class="card" style="padding:12px 14px"><div class="row-title" style="font-size:14px">Yesterday's ${y.missing.join(' and ')} isn't logged</div>
@@ -653,13 +672,16 @@ return h}
 
 function renderPlanItem(it,i,day){
 const open=S.open===it.key,today=getLocalDate();
-const icon=it.image?`<img src="${esc(it.image)}" alt="" loading="lazy" onerror="this.replaceWith('${MEAL_ICON[it.kind==='routine'?it.when:it.meal]||'🍽️'}')">`:(MEAL_ICON[it.kind==='routine'?it.when:it.meal]||'🍽️');
+const icon=it.image&&!(it.suggestion&&!it.recipe)?`<img src="${esc(it.image)}" alt="" loading="lazy" onerror="this.replaceWith('${MEAL_ICON[it.kind==='routine'?it.when:it.meal]||'🍽️'}')">`:(MEAL_ICON[it.kind==='routine'?it.when:it.meal]||'🍽️');
 let title,right;
 if(it.kind==='routine'){title=esc(it.name);right=it.logged?'<span style="color:var(--green)">✓</span>':it.skipped?'<span class="row-sub">Skipped</span>':`${fmtN(it.calories)} cal`}
 else if(it.had_instead&&it.had_instead.length){title='Had '+esc(it.had_instead.map(x=>x.description).join(', '));right='<span style="color:var(--green)">✓</span>'}
 else if(it.recipe){title=esc(it.recipe.title);right=it.logged?'<span style="color:var(--green)">✓</span>':`${fmtN(it.portion.calories)} cal`}
-else{title='<span style="color:rgba(var(--ink),0.45)">Nothing planned</span>';right=it.logged?'<span style="color:var(--green)">✓</span>':'<span class="row-sub">Pick ›</span>'}
-let h=`<div class="pi ${open?'open':''} ${it.logged||it.skipped?'pdone':''}"><div class="pi-head" onclick="toggleItem(${i})"><div class="pi-icon">${icon}</div><div class="row-main"><div class="pi-label">${esc(it.label)}</div><div class="row-title">${title}</div></div><div class="pi-right">${right}</div></div>`;
+else if(it.suggestion&&!it.logged){title=`<span style="color:var(--muted)">Not chosen yet</span><div class="sug-line">💡 Suggested: ${esc(it.suggestion.title)}</div>`;right='<span class="row-sub">Pick ›</span>'}
+else{title='<span style="color:var(--muted)">Nothing planned</span>';right=it.logged?'<span style="color:var(--green)">✓</span>':'<span class="row-sub">Pick ›</span>'}
+// Left edge: eaten, chosen, or only suggested.
+const acc=it.kind==='routine'?(it.logged?'var(--green)':'transparent'):(it.logged||(it.had_instead&&it.had_instead.length))?'var(--green)':it.recipe?'var(--teal)':it.suggestion?'var(--gold)':'transparent';
+let h=`<div class="pi ${open?'open':''} ${it.logged||it.skipped?'pdone':''}" style="--acc:${acc}"><div class="pi-head" onclick="toggleItem(${i})"><div class="pi-icon">${icon}</div><div class="row-main"><div class="pi-label">${esc(it.label)}</div><div class="row-title">${title}</div></div><div class="pi-right">${right}</div></div>`;
 if(!open)return h+`</div>`;
 h+=`<div class="pi-body">`;
 if(it.kind==='routine'){
@@ -680,9 +702,14 @@ h+=`<div class="pi-actions">`;
 if(it.logged)h+=`<span style="color:var(--green);font-weight:600">Logged</span><button class="btn btn-g btn-sm" onclick="unlogMeal('${day}','${it.meal}')">Undo</button><button class="btn btn-g btn-sm" onclick="pickRecipePhoto(${r.id})">📷 Photo</button>`;else if(day<=today)h+=`<button class="btn btn-green btn-sm" onclick="logPlanned('${day}','${it.meal}')">Log my portion</button>`;
 h+=`<button class="btn btn-g btn-sm" onclick="openRecipe(${r.id})">Recipe</button>${it.logged?'':`<button class="btn btn-g btn-sm" onclick="useOption('${day}','${it.meal}',null)">Clear</button>`}</div>`}
 else if(it.logged)h+=`<div class="pi-actions"><span style="color:var(--green);font-weight:600">Logged</span><button class="btn btn-g btn-sm" onclick="unlogMeal('${day}','${it.meal}')">Undo</button></div>`;
+else if(it.suggestion){const sg=it.suggestion,p=it.portion;
+h+=`<div class="lbl" style="margin:0 0 4px">Suggested by your week plan</div><div class="sug-card">${it.image?`<img src="${esc(it.image)}" alt="" loading="lazy">`:`<div class="sug-emoji">${MEAL_ICON[it.meal]||'🍽️'}</div>`}
+<div class="row-main"><div class="row-title" style="font-size:14px">${esc(sg.title)}</div><div class="row-sub">${portionText(p)} · ⏱ ${sg.batch?'batch bake, 0 min today':(sg.cook_minutes?sg.cook_minutes+' min':'time not set')}</div></div></div>
+<div class="pi-actions"><button class="btn btn-gold btn-sm" onclick="useOption('${day}','${it.meal}',${sg.id})">Use it</button><button class="btn btn-g btn-sm" onclick="openRecipe(${sg.id})">Recipe</button></div>
+<div class="row-sub" style="margin-top:8px">About ${fmtN(it.target)} cal for this meal. Or tell the chat what you had.</div>`}
 else h+=`<div>About ${fmtN(it.target)} cal for this meal. Or tell the chat what you had, e.g. "chai for breakfast".</div>`;
 if(!it.logged){const o=S.opts[day+':'+it.meal];
-h+=`<div class="lbl" style="margin:14px 0 2px">${it.recipe?'Or swap for':'Pick from your recipes'}</div>`;
+h+=`<div class="lbl" style="margin:14px 0 2px">${it.recipe?'Or swap for':it.suggestion?'Or pick another recipe':'Pick from your recipes'}</div>`;
 if(!o)h+=`<div class="row-sub">Loading…</div>`;
 else if(!o.options.length)h+=`<div class="row-sub">${S.day.usable_recipes?`No other recipes fit this meal${o.cook_room!==null?` and the ${o.cook_room} min of cooking left today`:''}.`:'Add recipes in the Recipes tab first.'}</div>`;
 else o.options.forEach(x=>{h+=`<div class="opt"><div class="row-main tap" onclick="openRecipe(${x.id})"><div class="row-title" style="font-size:13px">${esc(x.title)}</div><div class="row-sub">${portionText(x.portion)} · ⏱ ${x.minutes_today} min today</div></div><button class="chip" onclick="useOption('${day}','${it.meal}',${x.id})">Use</button></div>`})}
@@ -694,7 +721,7 @@ try{S.opts[k]=await apiJ(`/api/day/options?date=${day}&meal=${it.meal}`);render(
 async function routineAction(i,action){const it=S.day.items[i];
 try{S.day=await apiJ("/api/day/routine",{method:"POST",body:JSON.stringify({name:it.name,date:S.day.date,action})});S.opts={};if(action==='log')toast(`Logged ${it.name}`,OK);loadToday()}catch(e){toast(errText(e),BAD)}}
 async function unlogMeal(day,meal){try{const d=await apiJ("/api/day/unlog",{method:"POST",body:JSON.stringify({date:day,meal})});S.opts={};toast(`${meal[0].toUpperCase()+meal.slice(1)} undone`,OK);await loadToday()}catch(e){toast(errText(e),BAD)}}
-async function useOption(day,meal,rid){try{await apiJ("/api/plan/slot",{method:"PUT",body:JSON.stringify({date:day,meal,recipe_id:rid})});S.open=rid?S.open:null;toast(rid?"Swapped. Grocery list updated.":"Cleared. Pick another recipe or tell the chat what you had.",OK);await loadDay();loadPlan()}catch(e){toast(errText(e),BAD)}}
+async function useOption(day,meal,rid){try{await apiJ("/api/plan/slot",{method:"PUT",body:JSON.stringify({date:day,meal,recipe_id:rid})});S.open=rid?S.open:null;toast(rid?"Chosen. Grocery list updated.":"Cleared. Pick another recipe or tell the chat what you had.",OK);await loadDay();loadPlan()}catch(e){toast(errText(e),BAD)}}
 
 function renderTimeline(entries){
 const viewDate = S.logDate || getLocalDate();
@@ -1524,24 +1551,32 @@ const today=getLocalDate();
 w.days.forEach(d=>{const nm=new Date(d.date+'T12:00:00').toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'});const isT=d.date===today;
 let right='';
 if(d.vacation)right='<span class="row-sub">Vacation</span>';
-else if(d.untracked)right='<div style="text-align:right"><div class="row-sub">not tracked</div><div class="row-sub">on budget</div></div>';
+else if(d.untracked)right='<div style="text-align:right"><div class="row-sub">left out</div><div class="row-sub">not tracked</div></div>';
 else if('deficit' in d)right=d.logged?`<div style="text-align:right"><div style="font-weight:700;color:${d.deficit>=0?'var(--green)':'var(--red)'}">${d.deficit>=0?'':'−'}${fmtN(Math.abs(d.deficit))}</div><div class="row-sub">ate ${fmtN(d.eaten)}</div></div>`:'<div class="row-sub">not logged</div>';
 else right=`<div style="text-align:right"><div style="font-weight:700">${fmtN(d.budget)}</div><div class="row-sub">budget${d.floor_applied?' (min)':''}</div></div>`;
 let ev=d.event?`<div><span class="chip" style="padding:3px 9px;font-size:11px;margin-top:5px;cursor:inherit">🍷 ${esc(d.event.label)} +${fmtN(d.event.calories)}</span></div>`:'';
 if(d.missing&&d.missing.length)ev+=`<div class="row-sub" style="color:var(--amber);margin-top:4px">No ${d.missing.join(' or ')} logged: counted as on budget</div><div style="display:flex;gap:6px;margin-top:6px"><button class="chip" style="padding:3px 9px;font-size:11px" onclick="event.stopPropagation();goLogDay('${d.date}')">Log it</button><button class="chip" style="padding:3px 9px;font-size:11px" onclick="event.stopPropagation();setDayStatus('${d.date}','complete')">I skipped it</button></div>`;
 if(d.untracked)ev+=`<div style="margin-top:6px"><button class="chip" style="padding:3px 9px;font-size:11px" onclick="event.stopPropagation();setDayStatus('${d.date}','auto')">Count what I logged</button></div>`;
-h+=`<div class="row ${d.date>=today?'tap':''}" ${d.date>=today?`onclick="showEventModal('${d.date}')"`:''} style="${isT?'border-color:rgba(var(--blue-rgb),0.35)':''}"><div class="row-main"><div class="row-title">${nm}${isT?' · today':''}</div>${ev}</div>${right}</div>`});
-h+=`<div class="row-sub" style="margin:6px 2px 0">Past days show the deficit (green) or overage (red). A day with lunch or dinner missing counts as on budget until you log it or say you skipped it. Tap an upcoming day to set aside calories for drinks or a dinner out; the other days adjust.</div>`;
+const acc=d.vacation||d.untracked?'var(--muted)':isT?'var(--gold)':d.missing&&d.missing.length?'var(--amber)':'deficit' in d&&d.logged?(d.deficit>=0?'var(--green)':'var(--red)'):'transparent';
+h+=`<div class="row acc ${d.date>=today?'tap':''}" ${d.date>=today?`onclick="showEventModal('${d.date}')"`:''} style="--acc:${acc};${isT?'border-color:rgba(var(--gold-rgb),0.5)':''}"><div class="row-main"><div class="row-title">${nm}${isT?' · today':''}</div>${ev}</div>${right}</div>`});
+h+=`<div class="row-sub" style="margin:6px 2px 0">Past days show the deficit (green) or overage (red). A day with lunch or dinner missing counts as on budget until you log it or say you skipped it. Days you reset are left out, and the goal shrinks with them. Tap an upcoming day to set aside calories for drinks or a dinner out; the other days adjust.</div>`;
 if(w.days.some(d=>'deficit' in d))h+=`<button class="btn btn-g btn-full" style="margin-top:10px" id="resetWeek" onclick="resetWeek(this)">↺ Start this week fresh</button>`;
 h+=renderPlanSection();
 return h}
 
 function addDays(ds,n){const d=new Date(ds+'T12:00:00');d.setDate(d.getDate()+n);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')}
+// Confetti the first time this week's deficit goal is reached (once per week per device).
+function celebrateWeek(ws,goal){const k='celebrated:'+ws;if(localStorage.getItem(k))return;localStorage.setItem(k,'1');
+setTimeout(()=>{const cs=['#FFD23F','#2BA8A2','#EF6C4A','#5DADE2','#3CC4BD','#FFE47A'];
+for(let i=0;i<24;i++){const c=document.createElement('div');c.className='confetti';const sz=6+Math.random()*8;
+c.style.cssText=`left:${Math.random()*100}vw;width:${sz}px;height:${sz*(Math.random()<.5?1:.45)}px;background:${cs[i%cs.length]};--x:${(Math.random()-.5)*160}px;--r:${360+Math.random()*540}deg;--d:${3.2+Math.random()*1.3}s;animation-delay:${Math.random()*0.4}s;${Math.random()<.3?'border-radius:50%':''}`;
+document.body.appendChild(c);setTimeout(()=>c.remove(),5200)}
+toast(`🏆 This week's ${fmtN(goal)} cal deficit is done: about ${(goal/3500).toFixed(1)} lb!`,OK)},400)}
 function goLogDay(date){S.logDate=date===getLocalDate()?null:date;setTab('today');loadToday()}
 async function setDayStatus(date,status){try{await apiJ('/api/day-status',{method:'PUT',body:JSON.stringify({date,status})});
 toast(status==='complete'?"Got it: that day counts as logged":status==='auto'?"Counting what you logged":"Marked not tracked",OK);await loadToday()}catch(e){toast(errText(e),BAD)}}
 // Two taps, so a stray tap doesn't wipe the week.
-async function resetWeek(b){if(!b.dataset.armed){b.dataset.armed=1;b.textContent='Tap again: earlier days this week count as on budget';b.style.color='var(--amber)';setTimeout(()=>{if(b.isConnected){delete b.dataset.armed;b.textContent='↺ Start this week fresh';b.style.color=''}},4000);return}
+async function resetWeek(b){if(!b.dataset.armed){b.dataset.armed=1;b.textContent='Tap again: earlier days this week are left out';b.style.color='var(--amber)';setTimeout(()=>{if(b.isConnected){delete b.dataset.armed;b.textContent='↺ Start this week fresh';b.style.color=''}},4000);return}
 try{await apiJ('/api/week/reset',{method:'POST'});toast("Week started fresh",OK);await loadToday()}catch(e){toast(errText(e),BAD)}}
 function showEventModal(date){
 const d=S.today?.week?.days?.find(x=>x.date===date);const ev=d?.event;

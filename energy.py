@@ -233,7 +233,8 @@ def week_summary(user_id, day):
 
     Earlier days count what was eaten against what was burned; a day with nothing logged, or
     not fully logged (incomplete_days), counts as on budget, so a missed log neither helps nor
-    hurts (an overage logged before the gap still counts). `day` and later days use
+    hurts (an overage logged before the gap still counts). A day marked not tracked (or reset)
+    is left out of the week, like a vacation day: the goal shrinks by its 500. `day` and later days use
     estimated burn (recent typical activity, or the day's actual if already higher).
 
     The deficit still needed is this week's goal minus what's banked, plus last week's
@@ -253,6 +254,8 @@ def week_summary(user_id, day):
     vacation = db.get_vacation_range(user_id, str(prev_start), str(end))
     events = events_for(user_id, str(start), str(end))
     gaps = incomplete_days(user_id, str(prev_start), str(d0 - timedelta(days=1)))
+    # A day the user marked not tracked (or reset) is left out of the week, like a vacation day.
+    skipped = set(vacation) | {ds for ds, g in gaps.items() if g == "untracked"}
 
     def activity(ds):
         return counted_activity(prof, acts.get(ds), wks.get(ds))
@@ -265,7 +268,7 @@ def week_summary(user_id, day):
     prev_banked, prev_days = 0, 0
     for i in range(7):
         ds = str(prev_start + timedelta(days=i))
-        if ds in vacation:
+        if ds in skipped:
             continue
         prev_days += 1
         prev_banked += _past_deficit(prof, activity(ds), food[ds]["calories"] if ds in food else None, ds in gaps)[1]
@@ -277,6 +280,9 @@ def week_summary(user_id, day):
         ds = str(cur)
         if ds in vacation:
             days.append({"date": ds, "vacation": True})
+            continue
+        if ds in skipped:
+            days.append({"date": ds, "untracked": True, "eaten": food[ds]["calories"] if ds in food else None})
             continue
         active_days += 1
         a = activity(ds)
@@ -341,7 +347,8 @@ def set_day_status(user_id, day, status):
 
 
 def reset_week(user_id, today):
-    """Start the week over: every earlier day this week counts as on budget."""
+    """Start the week over: every earlier day this week is left out, so the goal covers only
+    today and the days after it."""
     d0 = date.fromisoformat(today)
     start = d0 - timedelta(days=d0.weekday())
     days = [str(start + timedelta(days=i)) for i in range((d0 - start).days)]

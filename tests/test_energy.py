@@ -263,8 +263,13 @@ def test_reset_week_makes_earlier_days_on_budget(client):
     assert energy.week_summary("alice", day(3))["banked"] > 3 * 500
     assert energy.reset_week("alice", day(3)) == [day(0), day(1), day(2)]
     w = energy.week_summary("alice", day(3))
-    assert w["banked"] == 3 * 500 and all(d["untracked"] for d in w["days"][:3])
+    # the three days are left out: the goal is the four days left, nothing banked yet
+    assert w["goal"] == 2000 and w["banked"] == 0 and w["still_needed"] == 2000
+    assert all(d["untracked"] for d in w["days"][:3])
+    db.add_food_log_entry(day(0), "alice", "huge", 5000, 40)           # even an overage is left out
+    assert energy.week_summary("alice", day(3))["banked"] == 0
     energy.set_day_status("alice", day(1), "auto")
-    assert not energy.week_summary("alice", day(3))["days"][1]["untracked"]
+    w = energy.week_summary("alice", day(3))
+    assert not w["days"][1].get("untracked") and w["goal"] == 2500
     login(client, "alice")
     assert client.put("/api/day-status", json={"date": "2999-01-01", "status": "complete"}).status_code == 400
