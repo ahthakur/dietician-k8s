@@ -473,9 +473,10 @@ RULES:
         return []
 
 
-async def analyze_food_photo(image_b64: str, media_type: str, library=None) -> dict:
+async def analyze_food_photo(image_b64: str, media_type: str, library=None, note="") -> dict:
     """Analyze a photo of food to estimate calories, protein, and fiber. library: [(id, title)] of
-    the household's recipes, so Claude can say which one the plate is ("recipe_id")."""
+    the household's recipes, so Claude can say which one the plate is ("recipe_id"). note: what
+    the person typed with the photo, trusted over the picture for items, amounts and cooking."""
     prompt = """Look at this food photo and estimate the nutritional content.
 Identify the dish/items, estimate portion size, and provide calorie, protein, and fiber estimates.
 Be realistic about portion sizes.
@@ -494,6 +495,10 @@ Return ONLY valid JSON, no markdown fences:
 }
 
 IMPORTANT: In the "items" array, always include the estimated quantity/portion for each item (e.g. "Rice (1.5 cups)", "Chicken curry (200g)", "Naan (2 pieces)"). This helps the user verify your assumptions."""
+    if (note or "").strip():
+        prompt += ("\n\nThe person who ate it wrote this with the photo. Trust it over the picture for what is on "
+                   "the plate, the amounts and how it was cooked (oil, ghee, butter, sugar), use their names for the "
+                   "items, and use the photo for anything they didn't say:\n\"\"\"" + note.strip()[:1000] + "\"\"\"")
     if library:
         prompt += ("\n\nThe household cooks these recipes. If the plate is clearly one of them, add "
                    '"recipe_id": its id (a number) to the JSON; otherwise "recipe_id": null.\n'

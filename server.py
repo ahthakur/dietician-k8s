@@ -641,7 +641,7 @@ async def get_analysis(request: Request, days: int = 7):
 # ── Photo Endpoints ──────────────────────────────
 
 @app.post("/api/photo/food")
-async def photo_analyze_meal(request: Request, file: UploadFile = File(...)):
+async def photo_analyze_meal(request: Request, file: UploadFile = File(...), note: str = Form("", max_length=1000)):
     user_id = require_auth(request)
     if not ANTHROPIC_API_KEY:
         raise HTTPException(status_code=500, detail="ANTHROPIC_API_KEY not configured")
@@ -651,7 +651,7 @@ async def photo_analyze_meal(request: Request, file: UploadFile = File(...)):
     logger.info(f"Food photo from {user_id}: {len(contents)} bytes, {media_type}")
     try:
         lib = {r["id"]: r for r in recipes.db.list_recipes(get_fridge_id(user_id))}
-        result = await analyze_food_photo(b64, media_type, [(i, r["title"]) for i, r in lib.items()])
+        result = await analyze_food_photo(b64, media_type, [(i, r["title"]) for i, r in lib.items()], note=note)
         rid = result.get("recipe_id")
         match = lib.get(int(rid)) if str(rid).isdigit() else None
         result["recipe_match"] = {"id": match["id"], "title": match["title"]} if match else None

@@ -123,14 +123,17 @@ def test_photo_analysis_suggests_the_matching_recipe(client, monkeypatch):
     rid = recipes.save_recipe("alice", DISH)["id"]
     seen = {}
 
-    async def fake(b64, mt, library=None):
-        seen["library"] = library
+    async def fake(b64, mt, library=None, note=""):
+        seen["library"], seen["note"] = library, note
         return {"description": "Korma", "estimated_calories": 500, "recipe_id": rid}
     monkeypatch.setattr(server, "analyze_food_photo", fake)
     a = client.post("/api/photo/food", files={"file": ("p.jpg", JPEG, "image/jpeg")}).json()["analysis"]
     assert a["recipe_match"] == {"id": rid, "title": DISH["title"]} and (rid, DISH["title"]) in seen["library"]
+    # details typed with the photo reach the analysis
+    client.post("/api/photo/food", data={"note": "2 rotis, 1 tsp ghee"}, files={"file": ("p.jpg", JPEG, "image/jpeg")})
+    assert seen["note"] == "2 rotis, 1 tsp ghee"
 
-    async def fake2(b64, mt, library=None):
+    async def fake2(b64, mt, library=None, note=""):
         return {"description": "Toast", "estimated_calories": 200, "recipe_id": 99999}
     monkeypatch.setattr(server, "analyze_food_photo", fake2)
     assert client.post("/api/photo/food", files={"file": ("p.jpg", JPEG, "image/jpeg")}).json()["analysis"]["recipe_match"] is None
