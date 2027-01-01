@@ -170,8 +170,8 @@ _NOT_KEY = {"organic", "fresh", "boneless", "skinless", "kirkland", "signature",
 
 
 def _words(name):
-    """Key words of an item name, singular: 'Organic Boneless Skinless Chicken Thighs' -> {chicken, thigh}."""
-    out = set()
+    """Key words of an item name, singular, in order: 'Organic Boneless Skinless Chicken Thighs' -> [chicken, thigh]."""
+    out = []
     for w in re.findall(r"[a-z]+", re.sub(r"\([^)]*\)", " ", (name or "").lower())):
         if w.endswith("ies") and len(w) > 4:
             w = w[:-3] + "y"
@@ -179,15 +179,16 @@ def _words(name):
             w = w[:-2]
         elif w.endswith("s") and not w.endswith("ss") and len(w) > 3:
             w = w[:-1]
-        if w not in _NOT_KEY:
-            out.add(w)
+        if w not in _NOT_KEY and w not in out:
+            out.append(w)
     return out
 
 
 def same_item(grocery_name, fridge_name):
-    """True if a fridge item is the grocery item: every key word of the grocery name is in it."""
-    g = _words(grocery_name)
-    return bool(g) and g <= _words(fridge_name)
+    """True if a fridge item is the grocery item: every key word of the grocery name is in it, and the
+    fridge item's main word (its last, e.g. "bread" in "Honey Wheat Bread") is in the grocery name."""
+    g, f = _words(grocery_name), _words(fridge_name)
+    return bool(g) and bool(f) and set(g) <= set(f) and f[-1] in g
 
 
 def tick_from_fridge(user_id, items):

@@ -261,6 +261,8 @@ def test_receipt_items_tick_the_grocery_list(client):
     assert planner.same_item("chicken thighs", "Organic Boneless Skinless Chicken Thighs")
     assert planner.same_item("tomatoes", "Roma Tomato")
     assert not planner.same_item("coconut milk", "Whole Milk")
+    assert planner.same_item("butter", "Irish Butter")
+    assert not planner.same_item("honey", "Honey Wheat Bread")           # the bread isn't honey
     rid = recipes.save_recipe("alice", {"title": "Thigh bake", "servings": 4, "tags": ["dinner"], "ingredients": [
         {"name": "Chicken thighs", "amount": "1 kg", "grams": 1000, "aisle": "protein", "calories": 1800, "protein": 180, "fiber": 0},
         {"name": "Green beans", "amount": "300 g", "grams": 300, "aisle": "produce", "calories": 90, "protein": 5, "fiber": 8},
