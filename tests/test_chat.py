@@ -96,3 +96,54 @@ def test_parse_chat_reply_text_around_json_and_plain_text():
     assert parse_chat_reply('Sure!\n{"type": "chat", "message": "hi"}') == {"type": "chat", "message": "hi"}
     assert parse_chat_reply("just words") == {"type": "chat", "message": "just words"}
     assert parse_chat_reply('{"type":"log","description":"eggs","calories":150,"protein":12,"fiber":0}')["type"] == "log"
+
+
+def test_chat_after_a_week_reset(client, claude):
+    """Regression: a reset (untracked) day has no 'logged' field and broke the chat's week summary."""
+    import energy
+    calls, replies = claude
+    login(client, "alice")
+    db.add_food_log_entry("2027-01-04", "alice", "toast", 200, 5)
+    energy.reset_week("alice", "2027-01-06")
+    replies.append(json.dumps({"type": "chat", "message": "ok"}))
+    r = client.post("/api/chat", json={"message": "hi", "date": "2027-01-06"})
+    assert r.status_code == 200 and "left out of the week" in calls[0]["system"]
+
+
+def test_chat_failures_say_what_went_wrong(client, monkeypatch):
+    import httpx
+    import server
+    monkeypatch.setattr(server, "ANTHROPIC_API_KEY", "test")
+    login(client, "alice")
+    req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+
+    def failing(exc):
+        async def fake(*a, **kw):
+            raise exc
+        monkeypatch.setattr(meal_engine, "_call_claude", fake)
+        return client.post("/api/chat", json={"message": "had toast", "date": DAY})
+
+    r = failing(httpx.ReadTimeout("slow", request=req))
+    assert r.status_code == 504 and "took too long" in r.json()["detail"] and "Nothing was saved" in r.json()["detail"]
+    r = failing(httpx.HTTPStatusError("x", request=req, response=httpx.Response(529, request=req)))
+    assert "overloaded" in r.json()["detail"]
+    r = failing(httpx.HTTPStatusError("x", request=req, response=httpx.Response(
+        400, request=req, text='{"error":{"message":"Your credit balance is too low"}}')))
+    assert "out of credits" in r.json()["detail"]
+    r = failing(KeyError("logged"))
+    d = r.json()["detail"]
+    assert r.status_code == 500 and "KeyError" in d and "ref " in d and "logged" not in d.replace("logging", "")
+    assert db.get_food_log(DAY, "alice") == []
+
+
+def test_unexpected_errors_anywhere_get_a_plain_message(client, monkeypatch):
+    import tools
+    login(client, "alice")
+
+    def boom(*a, **kw):
+        raise RuntimeError("db exploded")
+    monkeypatch.setattr(tools, "compute_day", boom)
+    c = __import__("fastapi.testclient", fromlist=["TestClient"]).TestClient(client.app, raise_server_exceptions=False)
+    c.cookies = client.cookies
+    r = c.get("/api/today")
+    assert r.status_code == 500 and "Something broke on our side" in r.json()["detail"] and "ref " in r.json()["detail"]

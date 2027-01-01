@@ -473,9 +473,13 @@ if(!r.ok)throw new Error(`${r.status}`);return r.json()}
 
 async function apiFetch(p,o={}){
 const hdrs={"X-Timezone":USER_TZ,...(o.headers||{})};
-const r=await fetch(p,{...o,headers:hdrs});
-if(r.status===401){showLogin();throw new Error("Not authenticated")}
-if(!r.ok){let d="";try{d=(await r.clone().json()).detail||""}catch(_){d=(await r.text().catch(()=>"")).slice(0,200)}throw new Error(`${r.status}${d?": "+d:""}`)}return r}
+let r;try{r=await fetch(p,{...o,headers:hdrs})}catch(_){throw new Error(navigator.onLine===false?"You're offline. Nothing was sent.":"Couldn't reach the app's server. Check your connection and try again.")}
+if(r.status===401){showLogin();throw new Error("You're signed out. Sign in again.")}
+if(!r.ok){let d="";try{d=(await r.clone().json()).detail||""}catch(_){}
+// Cloudflare/Caddy pages when the app is down or slow come back as HTML: say so plainly.
+if(!d&&[502,503,504,520,521,522,523,524].includes(r.status))d=r.status===524||r.status===504?"The server took too long to answer. It may still finish: check again in a minute.":"The app's server is down or restarting. Try again in a minute.";
+if(typeof d!=="string")d=Array.isArray(d)?d.map(x=>x.msg||'').filter(Boolean).join('; '):JSON.stringify(d);
+throw new Error(`${r.status}: ${d||'Something went wrong on the server ('+r.status+').'}`)}return r}
 
 // Report a failure to the server log; best effort, never throws.
 function reportClientError(where,err){try{fetch("/api/client-error",{method:"POST",headers:{"Content-Type":"application/json","X-Timezone":USER_TZ},body:JSON.stringify({where,message:String(err&&err.message||err).slice(0,1000)})}).catch(()=>{})}catch(_){}}
@@ -527,7 +531,7 @@ const wt=parseFloat(document.getElementById("profWeight").value)||null;
 const wtTarget=parseFloat(document.getElementById("profWeightTarget").value)||null;
 try{await api("/api/profile",{method:"PUT",body:JSON.stringify({protein_target:prot,fiber_target:fib,weight_target:wtTarget,current_weight:wt,sex,birth_year:birth,height_cm:height})});
 currentUser.protein_target=prot;currentUser.fiber_target=fib;currentUser.weight_target=wtTarget;if(sex)currentUser.sex=sex;if(birth)currentUser.birth_year=birth;if(height)currentUser.height_cm=height;
-closeModal();toast("Saved","rgba(var(--green-rgb),0.9)");await loadToday()}catch(e){toast("Failed to save","rgba(var(--red-rgb),0.9)")}}
+closeModal();toast("Saved","rgba(var(--green-rgb),0.9)");await loadToday()}catch(e){toast("Failed to save: "+errText(e),BAD)}}
 
 function setTab(t){S.tab=t;const tabs=["home","week","recipes","analysis"];
 const uc="var(--blue)";
@@ -1127,7 +1131,7 @@ else if(r.type==="plan_event"){S.chatMsgs.push({role:"bot",type:"log",content:r.
 else if(r.type==="swap"){S.chatMsgs.push({role:"bot",type:"log",content:r.message});loadPlan()}
 else if(r.type==="show_day"){S.chatMsgs.push({role:"bot",type:"chat",content:r.message});S.logDate=r.date===getLocalDate()?null:r.date;S.open=null;loadPlan();setTimeout(()=>document.getElementById("dayPlan")?.scrollIntoView({behavior:"smooth"}),600)}
 else{S.chatMsgs.push({role:"bot",type:"chat",content:r.message})}
-await loadToday()}catch(e){S.chatMsgs.push({role:"bot",type:"chat",content:"Something went wrong. Try again."})}
+await loadToday()}catch(e){S.chatMsgs.push({role:"bot",type:"chat",content:"⚠️ "+errText(e)})}
 S.sending=false;render();
 setTimeout(()=>{const el=document.getElementById("chatMsgs");if(el)el.scrollTop=el.scrollHeight},100)}
 
@@ -1142,7 +1146,7 @@ const chatDate=S.logDate||getLocalDate();
 try{const r=await api("/api/chat",{method:"POST",body:JSON.stringify({message:msg,date:chatDate})});
 if(r.type==="suggest"){S.chatMsgs.push({role:"bot",type:"suggest",content:r.message,recipes:r.recipes||[],originalQuery:q})}
 else{S.chatMsgs.push({role:"bot",type:"chat",content:r.message})}
-}catch(e){S.chatMsgs.push({role:"bot",type:"chat",content:"Something went wrong. Try again."})}
+}catch(e){S.chatMsgs.push({role:"bot",type:"chat",content:"⚠️ "+errText(e)})}
 S.sending=false;render();
 setTimeout(()=>{const el=document.getElementById("chatMsgs");if(el)el.scrollTop=el.scrollHeight},100)}
 
@@ -1224,7 +1228,7 @@ document.getElementById("foodProt").value=r.protein||0;
 document.getElementById("foodFib").value=r.fiber||0;
 if(r.description){document.getElementById("foodDesc").value=r.description;syncKeepFood()}
 toast(`Updated: ${r.calories} cal, ${r.protein}g protein`,"rgba(var(--green-rgb),0.9)")}
-catch(e){toast("Re-estimate failed","rgba(var(--red-rgb),0.9)")}}
+catch(e){toast("Re-estimate failed: "+errText(e),BAD)}}
 
 async function confirmFoodLog(){
 const desc=document.getElementById("foodDesc").value.trim()||"Meal";
@@ -1245,7 +1249,7 @@ else if(keep.food){fd.append("name",keepFood);await apiFetch("/api/food-photo",{
 S.snapFile=null;
 S.chatMsgs.push({role:"bot",type:"log",content:`📸 ${desc} (${cal} cal, ${prot}g protein, ${fib}g fiber)`});
 toast(`Logged: ${desc}`,"rgba(var(--green-rgb),0.9)");
-await loadToday();render()}catch(e){toast("Failed to save","rgba(var(--red-rgb),0.9)")}}
+await loadToday();render()}catch(e){toast("Failed to save: "+errText(e),BAD)}}
 
 // ── Workout Modal ─────────────────────────────────
 function showWorkoutModal(){
@@ -1289,19 +1293,19 @@ const cal=parseInt(document.getElementById("wkCal").value)||0;
 const viewDate=S.logDate||getLocalDate();
 closeModal();
 try{await api(`/api/workout?log_date=${viewDate}`,{method:"PUT",body:JSON.stringify({time,duration_min:dur,label:label||`Workout ${time}`,calories_burned:cal})});
-toast("Workout saved","rgba(var(--green-rgb),0.9)");await loadToday()}catch(e){toast("Failed to save workout","rgba(var(--red-rgb),0.9)")}}
+toast("Workout saved","rgba(var(--green-rgb),0.9)");await loadToday()}catch(e){toast("Failed to save workout: "+errText(e),BAD)}}
 
 async function markRestDay(){
 const viewDate=S.logDate||getLocalDate();
 closeModal();
 try{await api(`/api/workout?log_date=${viewDate}`,{method:"DELETE"});
-toast("Marked as rest day","rgba(var(--green-rgb),0.9)");await loadToday()}catch(e){toast("Failed to update","rgba(var(--red-rgb),0.9)")}}
+toast("Marked as rest day","rgba(var(--green-rgb),0.9)");await loadToday()}catch(e){toast("Failed to update: "+errText(e),BAD)}}
 
 async function toggleVacation(){
 const viewDate=S.logDate||getLocalDate();
 closeModal();
 try{const r=await api(`/api/vacation?log_date=${viewDate}`,{method:"POST"});
-toast(r.is_vacation?"🏖️ Vacation mode on":"Vacation mode off","rgba(var(--amber-rgb),0.9)");await loadToday()}catch(e){toast("Failed to update","rgba(var(--red-rgb),0.9)")}}
+toast(r.is_vacation?"🏖️ Vacation mode on":"Vacation mode off","rgba(var(--amber-rgb),0.9)");await loadToday()}catch(e){toast("Failed to update: "+errText(e),BAD)}}
 
 function selectToggle(btn){
 btn.parentElement.querySelectorAll('button').forEach(b=>b.classList.remove('active'));
@@ -1313,7 +1317,7 @@ const servings=document.querySelector('#servingsToggle .active')?.dataset.val||'
 const cuisine=document.querySelector('#cuisineToggle .active')?.dataset.val||'surprise';
 S.mealsLoading=true;S.meals=null;render();
 try{const r=await api("/api/meals/suggest",{method:"POST",body:JSON.stringify({meal_type:meal,servings:parseInt(servings),cuisine:cuisine==='surprise'?'':cuisine})});
-S.meals=r.recipes||[]}catch(e){toast("Failed to get ideas","rgba(var(--red-rgb),0.9)")}
+S.meals=r.recipes||[]}catch(e){toast("Failed to get ideas: "+errText(e),BAD)}
 S.mealsLoading=false;render()}
 
 async function fetchCustomRecipe(){
@@ -1322,7 +1326,7 @@ const q=input.value.trim();if(!q)return;
 const servings=document.querySelector('#servingsToggle .active')?.dataset.val||'2';
 S.mealsLoading=true;S.meals=null;render();
 try{const r=await api("/api/meals/suggest",{method:"POST",body:JSON.stringify({query:q,servings:parseInt(servings)})});
-S.meals=r.recipes||[]}catch(e){toast("Failed to get recipe","rgba(var(--red-rgb),0.9)")}
+S.meals=r.recipes||[]}catch(e){toast("Failed to get recipe: "+errText(e),BAD)}
 S.mealsLoading=false;render()}
 
 function startCookMode(idx){S.cookMode={recipe:S.meals[idx],step:-1};render()}
@@ -1333,7 +1337,7 @@ if(r._recipeId){const id=r._recipeId;exitCookMode();setTab('recipes');await open
 const chatDate=S.logDate||getLocalDate();
 try{await api("/api/food-log",{method:"POST",body:JSON.stringify({date:chatDate,description:r.name,calories:r.calories,protein:r.protein,fiber:r.fiber,source:"recipe"})});
 toast(`Logged: ${r.name} (${r.calories} cal)`,"rgba(var(--green-rgb),0.9)");
-exitCookMode();loadToday()}catch(e){toast("Failed to log","rgba(var(--red-rgb),0.9)")}}
+exitCookMode();loadToday()}catch(e){toast("Failed to log: "+errText(e),BAD)}}
 
 // ── Edit/Delete food entries ─────────────────────────
 function shareEntry(desc,cal,prot,fib){
@@ -1394,7 +1398,7 @@ t.dataset.baseCal=r.calories||0;t.dataset.baseProt=r.protein||0;t.dataset.baseFi
 document.querySelectorAll('#qtyToggle button').forEach(b=>b.classList.remove('active'));
 document.querySelector('#qtyToggle button[data-val="1"]').classList.add('active');
 toast(`Re-estimated: ${r.calories} cal, ${r.protein}g protein`,"rgba(var(--green-rgb),0.9)")}
-catch(e){toast("Re-estimate failed","rgba(var(--red-rgb),0.9)")}}
+catch(e){toast("Re-estimate failed: "+errText(e),BAD)}}
 else{closeModal();
 await api(`/api/food-log/${id}`,{method:"PUT",body:JSON.stringify({calories:cal,protein:prot,fiber:fib,description:desc||undefined,quantity:qty})});
 await loadToday()}}
@@ -1439,12 +1443,12 @@ const qty=document.getElementById("efQty").value.trim();
 const cat=document.getElementById("efCat").value;
 closeModal();
 try{await api(`/api/fridge/${id}`,{method:"PUT",body:JSON.stringify({name:name||undefined,quantity:qty,category:cat})});
-toast("Item updated","rgba(var(--green-rgb),0.9)");await loadFridge()}catch(e){toast("Failed to update","rgba(var(--red-rgb),0.9)")}}
+toast("Item updated","rgba(var(--green-rgb),0.9)");await loadFridge()}catch(e){toast("Failed to update: "+errText(e),BAD)}}
 
 // ── Fridge sharing ──────────────────────────────────
 async function createFridgeShare(){
 try{const r=await api("/api/fridge/share",{method:"POST"});
-showFridgeCodeModal(r.code)}catch(e){toast("Failed to create share","rgba(var(--red-rgb),0.9)")}}
+showFridgeCodeModal(r.code)}catch(e){toast("Failed to create share: "+errText(e),BAD)}}
 
 function showFridgeCodeModal(code){
 const mc=document.getElementById("modalContainer");
@@ -1471,7 +1475,7 @@ const code=document.getElementById("joinCode").value.trim();
 if(!code){toast("Enter a code","rgba(var(--red-rgb),0.9)");return}
 closeModal();
 try{await api("/api/fridge/join",{method:"POST",body:JSON.stringify({code})});
-toast("Joined shared fridge","rgba(var(--green-rgb),0.9)");await loadFridge()}catch(e){toast("Invalid code","rgba(var(--red-rgb),0.9)")}}
+toast("Joined shared fridge","rgba(var(--green-rgb),0.9)");await loadFridge()}catch(e){toast(errText(e)||"That code didn't work",BAD)}}
 
 function showFridgeShareModal(){
 const sh=S.fridgeShare;if(!sh)return;
@@ -1492,20 +1496,20 @@ async function leaveFridge(){
 if(!confirm("Leave shared fridge? You'll start with an empty fridge."))return;
 closeModal();
 try{await api("/api/fridge/leave",{method:"POST"});
-toast("Left shared fridge","rgba(var(--green-rgb),0.9)");await loadFridge()}catch(e){toast("Failed","rgba(var(--red-rgb),0.9)")}}
+toast("Left shared fridge","rgba(var(--green-rgb),0.9)");await loadFridge()}catch(e){toast("Failed: "+errText(e),BAD)}}
 
 // ── Scan review modals ───────────────────────────────
 async function uploadFridgePhoto(e){const f=e.target.files?.[0];if(!f)return;
 toast("Scanning fridge...","rgba(var(--blue-rgb),0.9)");
 const fd=new FormData();fd.append("file",f);
 try{const r=await apiFetch("/api/photo/fridge",{method:"POST",body:fd});const d=await r.json();
-showScanReviewModal(d.items||[],"fridge")}catch(e){toast("Scan failed","rgba(var(--red-rgb),0.9)")}}
+showScanReviewModal(d.items||[],"fridge")}catch(e){toast("Scan failed: "+errText(e),BAD)}}
 
 async function uploadReceipt(e){const f=e.target.files?.[0];if(!f)return;
 toast("Scanning receipt...","rgba(var(--blue-rgb),0.9)");
 const fd=new FormData();fd.append("file",f);
 try{const r=await apiFetch("/api/photo/receipt",{method:"POST",body:fd});const d=await r.json();
-showScanReviewModal(d.items||[],"receipt",d.store||"")}catch(e){toast("Scan failed","rgba(var(--red-rgb),0.9)")}}
+showScanReviewModal(d.items||[],"receipt",d.store||"")}catch(e){toast("Scan failed: "+errText(e),BAD)}}
 
 function showScanReviewModal(items,source,store){
 const mc=document.getElementById("modalContainer");
@@ -1544,7 +1548,7 @@ if(name)items.push({name,quantity:qty,category:row.dataset.cat||"other"})});
 closeModal();
 if(items.length===0){toast("No items to add","rgba(var(--red-rgb),0.9)");return}
 try{const r=await api("/api/fridge/bulk",{method:"POST",body:JSON.stringify({items,source,store})});const tk=(r.grocery_ticked||[]).length;
-toast(`Added ${items.length} items${tk?` · ticked ${tk} on your grocery list`:''}`,"rgba(var(--green-rgb),0.9)");await loadFridge();if(tk)loadPlan()}catch(e){toast("Failed to save items","rgba(var(--red-rgb),0.9)")}}
+toast(`Added ${items.length} items${tk?` · ticked ${tk} on your grocery list`:''}`,"rgba(var(--green-rgb),0.9)");await loadFridge();if(tk)loadPlan()}catch(e){toast("Failed to save items: "+errText(e),BAD)}}
 
 
 // ── Loading (week plan, recipes) ─────────────────────

@@ -203,8 +203,10 @@ def week_context(user_id, plan_date):
         elif "budget" in x:
             ev = f", planned: {x['event']['label']} (+{x['event']['calories']})" if x.get("event") else ""
             lines.append(f"- {name}: budget {x['budget']}{ev}")
+        elif x.get("untracked"):
+            lines.append(f"- {name}: left out of the week (not tracked)")
         else:
-            lines.append(f"- {name}: ate {x['eaten'] if x['logged'] else 'not logged'}, burned {x['burn']}")
+            lines.append(f"- {name}: ate {x['eaten'] if x.get('logged') else 'not logged'}, burned {x['burn']}")
     return "\n".join(lines)
 
 

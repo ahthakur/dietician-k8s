@@ -20,6 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from pydantic import BaseModel, Field
 
+import errors
 import tools
 import recipes
 import energy
@@ -344,9 +345,19 @@ async def chat(req: ChatRequest, request: Request):
             save_chat_message(user_id, "assistant", msg, log_date)
             return {"type": "chat", "message": msg}
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Chat failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        status, msg = errors.friendly(e, "reading your message")
+        raise HTTPException(status_code=status, detail=msg)
+
+
+@app.exception_handler(Exception)
+async def unexpected_error(request: Request, exc: Exception):
+    """Any error a route didn't handle: a plain message with a reference, never a bare 500."""
+    from fastapi.responses import JSONResponse
+    status, msg = errors.friendly(exc, f"handling {request.method} {request.url.path}")
+    return JSONResponse({"detail": msg}, status_code=status)
 
 
 # ── Health ───────────────────────────────────────
@@ -589,7 +600,8 @@ async def edit_food_log(entry_id: int, req: UpdateFoodLogRequest, request: Reque
             update_food_log_entry(user_id, entry_id, cal, prot, fib, description=req.description)
             return {"status": "re_estimated", "calories": cal, "protein": prot, "fiber": fib}
         except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+            status, msg = errors.friendly(e, "re-estimating that entry")
+            raise HTTPException(status_code=status, detail=msg)
     else:
         cal = req.calories or 0
         prot = req.protein or 0
@@ -607,7 +619,8 @@ async def estimate_macros(req: ChatRequest, request: Request):
         result = await process_chat_message(user_id, f"had {req.message}")
         return {"calories": result.get("calories", 0), "protein": result.get("protein", 0), "fiber": result.get("fiber", 0), "description": result.get("description", req.message)}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        status, msg = errors.friendly(e, "estimating that")
+        raise HTTPException(status_code=status, detail=msg)
 
 
 # ── Analysis ─────────────────────────────────────
@@ -657,8 +670,9 @@ async def photo_analyze_meal(request: Request, file: UploadFile = File(...), not
         result["recipe_match"] = {"id": match["id"], "title": match["title"]} if match else None
         return {"status": "analyzed", "analysis": result}
     except Exception as e:
-        logger.exception(f"Food photo analysis failed for {user_id} ({len(contents)} bytes, {media_type}): {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.info(f"Food photo analysis failed for {user_id} ({len(contents)} bytes, {media_type})")
+        status, msg = errors.friendly(e, "reading your photo")
+        raise HTTPException(status_code=status, detail=msg)
 
 # ── Recipes ──────────────────────────────────────
 
@@ -990,8 +1004,8 @@ async def analyze_fridge(request: Request, file: UploadFile = File(...)):
         items = await analyze_fridge_photo(b64, media_type)
         return {"status": "analyzed", "items": items}
     except Exception as e:
-        logger.error(f"Fridge photo analysis failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        status, msg = errors.friendly(e, "reading your fridge photo")
+        raise HTTPException(status_code=status, detail=msg)
 
 @app.post("/api/photo/receipt")
 async def scan_receipt(request: Request, file: UploadFile = File(...)):
@@ -1005,8 +1019,8 @@ async def scan_receipt(request: Request, file: UploadFile = File(...)):
         result = await analyze_receipt_photo(b64, media_type)
         return {"status": "analyzed", "store": result.get("store", ""), "items": result.get("items", []), "total": result.get("total", "")}
     except Exception as e:
-        logger.error(f"Receipt scan failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        status, msg = errors.friendly(e, "reading your receipt")
+        raise HTTPException(status_code=status, detail=msg)
 
 
 # ── Fridge ───────────────────────────────────────
@@ -1127,8 +1141,8 @@ async def suggest_meals(req: MealIdeasRequest, request: Request):
             recipes = await generate_meal_ideas(user_id, req.meal_type, req.servings, req.cuisine, plan_date=date.fromisoformat(log_date))
         return {"recipes": recipes}
     except Exception as e:
-        logger.error(f"Meal ideas failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        status, msg = errors.friendly(e, "coming up with meal ideas")
+        raise HTTPException(status_code=status, detail=msg)
 
 
 # ── Quick Log Suggestions ───────────────────────
