@@ -346,7 +346,8 @@ def planning_context(user_id, week_start, notes=""):
     fridge = db.get_fridge_items(db.get_fridge_id(user_id))
     if fridge:
         lines.append("IN THE FRIDGE (already bought; plan around these, amounts are estimates where marked ~):")
-        lines += [f"- {f['name']}" + (f": {f['quantity']}" if f.get("quantity") else "")
+        # Items with no weight (a pack count, or nothing) are assumed to be enough for the week.
+        lines += [f"- {f['name']}" + (f": {f['quantity']}" if fridge_grams(f.get("quantity")) else ": enough for the week")
                   + (f" [{f['category']}]" if f.get("category") not in (None, "", "other") else "") for f in fridge]
     lib = [r for r in db.list_recipes(hh) if not r.get("estimated")]
     lines.append(f"RECIPE LIBRARY ({len(lib)}): recipes tagged breakfast also work as a snack (the app sizes the portion).")

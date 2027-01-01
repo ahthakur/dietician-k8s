@@ -693,7 +693,8 @@ Rules:
   steps, say which portions to freeze for later in the week (Thursday on), or suggest a short midweek top-up.
 - IN THE FRIDGE lists what the household already bought, with amounts. Build the week, and the cook day's bake
   above all, around it: choose recipes that use those proteins and fresh produce before they spoil, and enough
-  of them to use the amounts bought (1.8 kg of chicken thighs is about two batches of a recipe with 900 g). In
+  of them to use the amounts bought (1.8 kg of chicken thighs is about two batches of a recipe with 900 g; an item
+  marked "enough for the week" has as much as the plan needs). In
   the prep steps, say which fridge items go into which dish and how much. Fish and fresh produce first: they
   keep the shortest. Don't plan around snacks, drinks or condiments in the fridge.
 - Respect food preferences. Favour high-protein, high-fiber dishes; on a day after drinks favour light,

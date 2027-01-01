@@ -238,6 +238,7 @@ def test_fridge_amounts_reach_the_plan_and_the_grocery_list():
         {"name": "Spinach", "quantity": "1", "category": "produce"}])
     ctx = planner.planning_context("alice", "2026-12-28")
     assert "IN THE FRIDGE" in ctx and "- Chicken thighs: ~4 lb (1.8 kg) [protein]" in ctx
+    assert "- Spinach: enough for the week [produce]" in ctx           # a pack count, no weight
 
 
 def test_grocery_counts_how_much_is_in_the_fridge():
