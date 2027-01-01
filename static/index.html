@@ -1543,8 +1543,8 @@ const qty=row.querySelector(".scan-qty")?.value.trim()||"";
 if(name)items.push({name,quantity:qty,category:row.dataset.cat||"other"})});
 closeModal();
 if(items.length===0){toast("No items to add","rgba(var(--red-rgb),0.9)");return}
-try{await api("/api/fridge/bulk",{method:"POST",body:JSON.stringify({items,source,store})});
-toast(`Added ${items.length} items`,"rgba(var(--green-rgb),0.9)");await loadFridge()}catch(e){toast("Failed to save items","rgba(var(--red-rgb),0.9)")}}
+try{const r=await api("/api/fridge/bulk",{method:"POST",body:JSON.stringify({items,source,store})});const tk=(r.grocery_ticked||[]).length;
+toast(`Added ${items.length} items${tk?` · ticked ${tk} on your grocery list`:''}`,"rgba(var(--green-rgb),0.9)");await loadFridge();if(tk)loadPlan()}catch(e){toast("Failed to save items","rgba(var(--red-rgb),0.9)")}}
 
 
 // ── Loading (week plan, recipes) ─────────────────────

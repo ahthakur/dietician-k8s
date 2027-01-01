@@ -431,7 +431,8 @@ def add_fridge_items(user_id, items):
     if not clean:
         raise ToolError("items must contain at least one named item.")
     db.add_fridge_items_bulk(db.get_fridge_id(user_id), clean)
-    return {"added": len(clean), **get_fridge(user_id)}
+    import planner
+    return {"added": len(clean), "grocery_ticked": planner.tick_from_fridge(user_id, clean), **get_fridge(user_id)}
 
 
 def remove_fridge_items(user_id, names):

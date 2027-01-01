@@ -165,6 +165,59 @@ _WEIGHT = re.compile(r"(\d+(?:\.\d+)?)\s*(kg|g|lbs?|oz)\b", re.I)
 _TO_G = {"kg": 1000, "g": 1, "lb": 453.6, "lbs": 453.6, "oz": 28.35}
 
 
+_NOT_KEY = {"organic", "fresh", "boneless", "skinless", "kirkland", "signature", "large", "small", "medium", "whole",
+            "raw", "baby", "pack", "bag", "of", "and", "the", "lb", "lbs", "oz", "g", "kg"}
+
+
+def _words(name):
+    """Key words of an item name, singular: 'Organic Boneless Skinless Chicken Thighs' -> {chicken, thigh}."""
+    out = set()
+    for w in re.findall(r"[a-z]+", re.sub(r"\([^)]*\)", " ", (name or "").lower())):
+        if w.endswith("ies") and len(w) > 4:
+            w = w[:-3] + "y"
+        elif w.endswith("oes") and len(w) > 4:
+            w = w[:-2]
+        elif w.endswith("s") and not w.endswith("ss") and len(w) > 3:
+            w = w[:-1]
+        if w not in _NOT_KEY:
+            out.add(w)
+    return out
+
+
+def same_item(grocery_name, fridge_name):
+    """True if a fridge item is the grocery item: every key word of the grocery name is in it."""
+    g = _words(grocery_name)
+    return bool(g) and g <= _words(fridge_name)
+
+
+def tick_from_fridge(user_id, items):
+    """Tick grocery items (this week's and next week's lists) that these new fridge items cover.
+    Never unticks; an item whose fridge weight is known and short of what's needed stays on.
+    Returns the names ticked."""
+    hh = _household(user_id)
+    this_week = week_start_of(get_user_today(user_id))
+    ticked = []
+    for ws in (this_week, str(date.fromisoformat(this_week) + timedelta(days=7))):
+        stored = db.get_meal_plan(hh, ws)
+        if not stored or not stored.get("grocery"):
+            continue
+        changed = False
+        for g in stored["grocery"]:
+            if g["checked"]:
+                continue
+            hits = [i for i in items if same_item(g["name"], i.get("name"))]
+            if not hits:
+                continue
+            grams = [fridge_grams(i.get("quantity")) for i in hits]
+            if g.get("grams") and all(x is not None for x in grams) and sum(grams) < g["grams"] * 0.9:
+                continue
+            g["checked"] = changed = True
+            ticked.append(g["name"])
+        if changed:
+            db.set_grocery(hh, ws, stored["grocery"])
+    return sorted(set(ticked))
+
+
 def fridge_grams(quantity):
     """Grams in a fridge item's quantity text ("~4 lb (1.8 kg)" -> 1800), or None if it gives no weight.
     Prefers the metric figure; a leading "2 x" multiplies."""
@@ -204,19 +257,19 @@ def build_grocery(user_id, plan, previous=None):
                 it["recipes"].append(r["title"])
             if ing["amount"] and not ing["grams"]:
                 it["amounts"].append(ing["amount"])
-    fridge = {f["name"].strip().lower(): fridge_grams(f.get("quantity")) for f in db.get_fridge_items(db.get_fridge_id(user_id))}
+    fridge = {f["name"]: fridge_grams(f.get("quantity")) for f in db.get_fridge_items(db.get_fridge_id(user_id))}
     ticked = {g["name"].strip().lower(): g["checked"] for g in (previous or [])}
     out = []
     for key, it in items.items():
         grams = int(math.ceil(it["grams"] / 10) * 10) if it["grams"] else 0
-        have = [g for f, g in fridge.items() if key in f or f in key]
+        have = [g for f, g in fridge.items() if same_item(it["name"], f)]
         row = {"name": it["name"], "grams": grams, "aisle": it["aisle"], "recipes": it["recipes"],
                "amount": ", ".join(it["amounts"][:2])}
         in_fridge = bool(have)
         if have and grams and all(g is not None for g in have):
             row["have_grams"] = sum(have)                 # known amount: only enough of it counts as had
             in_fridge = row["have_grams"] >= grams * 0.9
-        row["checked"] = ticked.get(key, in_fridge)
+        row["checked"] = bool(ticked.get(key)) or in_fridge    # a tick stays; anything in the fridge is ticked
         out.append(row)
     order = {a: i for i, a in enumerate(recipes.AISLES)}
     return sorted(out, key=lambda g: (order.get(g["aisle"], 99), g["name"].lower()))

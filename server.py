@@ -1010,7 +1010,7 @@ async def add_to_fridge(req: FridgeItemRequest, request: Request):
     user_id = require_auth(request)
     fid = get_fridge_id(user_id)
     add_fridge_item(fid, req.name, req.category, req.quantity)
-    return {"status": "added"}
+    return {"status": "added", "grocery_ticked": planner.tick_from_fridge(user_id, [{"name": req.name, "quantity": req.quantity}])}
 
 @app.post("/api/fridge/bulk")
 async def bulk_add_fridge(req: BulkFridgeRequest, request: Request):
@@ -1021,7 +1021,7 @@ async def bulk_add_fridge(req: BulkFridgeRequest, request: Request):
     if req.source == "receipt" and req.store:
         purchase_items = [{"name": i.name, "quantity": i.quantity} for i in req.items]
         log_purchases_bulk(purchase_items, req.store)
-    return {"status": "added", "count": len(req.items)}
+    return {"status": "added", "count": len(req.items), "grocery_ticked": planner.tick_from_fridge(user_id, items_dicts)}
 
 @app.put("/api/fridge/{item_id}")
 async def update_fridge(item_id: int, req: UpdateFridgeItemRequest, request: Request):

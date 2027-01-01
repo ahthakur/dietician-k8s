@@ -306,7 +306,8 @@ def cancel_event(date: DateArg = None) -> dict:
 @mcp.tool(annotations=WRITE)
 def add_fridge_items(items: list[FridgeItem]) -> dict:
     """Add groceries to the shared fridge, e.g. after the user shares a fridge photo,
-    a receipt, or says what they bought. Existing items get their quantity updated."""
+    a receipt, or says what they bought. Existing items get their quantity updated. Matching items
+    on this and next week's grocery list are ticked (returned as grocery_ticked): tell the user."""
     return _call(tools.add_fridge_items, [i.model_dump() for i in items])
 
 

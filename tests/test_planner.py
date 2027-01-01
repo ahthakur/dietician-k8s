@@ -254,3 +254,28 @@ def test_grocery_counts_how_much_is_in_the_fridge():
     db.add_fridge_items_bulk(fid, [{"name": "Chicken thighs", "quantity": "1 lb (450 g)", "category": "protein"}])
     row = planner.build_grocery("alice", plan)[0]
     assert row["have_grams"] == 450 and not row["checked"]
+
+
+def test_receipt_items_tick_the_grocery_list(client):
+    import planner
+    assert planner.same_item("chicken thighs", "Organic Boneless Skinless Chicken Thighs")
+    assert planner.same_item("tomatoes", "Roma Tomato")
+    assert not planner.same_item("coconut milk", "Whole Milk")
+    rid = recipes.save_recipe("alice", {"title": "Thigh bake", "servings": 4, "tags": ["dinner"], "ingredients": [
+        {"name": "Chicken thighs", "amount": "1 kg", "grams": 1000, "aisle": "protein", "calories": 1800, "protein": 180, "fiber": 0},
+        {"name": "Green beans", "amount": "300 g", "grams": 300, "aisle": "produce", "calories": 90, "protein": 5, "fiber": 8},
+        {"name": "Lemon", "amount": "1", "grams": 0, "aisle": "produce", "calories": 15, "protein": 0, "fiber": 1}],
+        "steps": ["Bake"]})["id"]
+    today = tools.get_user_today("alice")
+    planner.set_slot("alice", today, "dinner", rid)
+    assert not any(g["checked"] for g in planner.get_plan("alice", today)["grocery"])
+    login(client, "alice")
+    r = client.post("/api/fridge/bulk", json={"source": "receipt", "store": "Costco", "items": [
+        {"name": "Organic Boneless Skinless Chicken Thighs", "quantity": "1", "category": "protein"},
+        {"name": "Organic Green Beans", "quantity": "10 g", "category": "produce"},     # weighed, not enough
+        {"name": "Bananas", "quantity": "7", "category": "produce"}]}).json()
+    assert r["grocery_ticked"] == ["Chicken thighs"]
+    got = {g["name"]: g["checked"] for g in planner.get_plan("alice", today)["grocery"]}
+    assert got == {"Chicken thighs": True, "Green beans": False, "Lemon": False}
+    # the Claude-app tool ticks too
+    assert tools.add_fridge_items("alice", [{"name": "Lemons"}])["grocery_ticked"] == ["Lemon"]
