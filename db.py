@@ -188,6 +188,15 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_recipes_household ON recipes(household_id);
 
+        -- Whether a past day's log is complete: 'complete' (the user says so, even with a meal
+        -- missing) or 'untracked' (counts as on budget whatever was logged). No row = judge it.
+        CREATE TABLE IF NOT EXISTS day_status (
+            user_id TEXT NOT NULL,
+            log_date TEXT NOT NULL,
+            status TEXT NOT NULL,
+            PRIMARY KEY (user_id, log_date)
+        );
+
         -- A photo for a food that isn't a recipe (chai, a shake), shared by the household and
         -- shown on any log entry whose description names that food. name_key is normalized.
         CREATE TABLE IF NOT EXISTS food_images (
@@ -1238,3 +1247,42 @@ def food_image_index(household_id):
                         (household_id,)).fetchall()
     conn.close()
     return {r["name_key"]: (r["label"], r["version"]) for r in rows}
+
+
+# ── Day status (is a past day's log complete?) ──
+
+def set_day_status(user_id, log_date, status):
+    """status 'complete' or 'untracked'; None clears it."""
+    conn = get_conn()
+    if status:
+        conn.execute("INSERT INTO day_status (user_id, log_date, status) VALUES (?, ?, ?) "
+                     "ON CONFLICT(user_id, log_date) DO UPDATE SET status = excluded.status", (user_id, log_date, status))
+    else:
+        conn.execute("DELETE FROM day_status WHERE user_id = ? AND log_date = ?", (user_id, log_date))
+    conn.commit()
+    conn.close()
+
+def get_day_status_range(user_id, start_date, end_date):
+    conn = get_conn()
+    rows = conn.execute("SELECT log_date, status FROM day_status WHERE user_id = ? AND log_date >= ? AND log_date <= ?",
+                        (user_id, start_date, end_date)).fetchall()
+    conn.close()
+    return {r["log_date"]: r["status"] for r in rows}
+
+def get_meals_logged_range(user_id, start_date, end_date):
+    """{date: set of meals with food logged for them} from the entries' plan links
+    (slot:<meal> or recipe:<id>:<meal>). Days with no linked entry are left out."""
+    conn = get_conn()
+    rows = conn.execute("SELECT log_date, meal_ref FROM food_log WHERE user_id = ? AND log_date >= ? AND log_date <= ? "
+                        "AND meal_ref != ''", (user_id, start_date, end_date)).fetchall()
+    conn.close()
+    out = {}
+    for r in rows:
+        meals = out.setdefault(r["log_date"], set())
+        for ref in r["meal_ref"].split("|"):
+            parts = ref.split(":")
+            if parts[0] == "slot" and len(parts) == 2:
+                meals.add(parts[1])
+            elif parts[0] == "recipe" and len(parts) == 3:
+                meals.add(parts[2])
+    return out

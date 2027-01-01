@@ -94,7 +94,8 @@ def calibration(user_id, ref_day):
     weights = db.get_weight_range(user_id, str(start), str(end))
     food = db.get_food_totals_range(user_id, str(start), str(end))
     vacation = db.get_vacation_range(user_id, str(start), str(end))
-    logged = {d: v["calories"] for d, v in food.items() if d not in vacation}
+    gaps = incomplete_days(user_id, str(start), str(end))
+    logged = {d: v["calories"] for d, v in food.items() if d not in vacation and d not in gaps}
     result.update(logged_days=len(logged), weigh_ins=len(weights))
     span = ((date.fromisoformat(weights[-1]["log_date"]) - date.fromisoformat(weights[0]["log_date"])).days
             if len(weights) >= 2 else 0)
@@ -197,17 +198,42 @@ def events_for(user_id, start, end):
     return out
 
 
-def _past_deficit(prof, a, eaten):
+MAIN_MEALS = ("lunch", "dinner")   # a day missing one of these (when planned) wasn't fully logged
+
+
+def incomplete_days(user_id, start, end):
+    """{date: reason} for days whose log can't be trusted as complete: "untracked" (the user said
+    so) or a list of main meals with nothing logged for them. Days the user marked complete, and
+    days with no plan links at all (logged before meals were linked), are trusted."""
+    import planner
+    planned = [m for m in MAIN_MEALS if m in planner.get_prefs(user_id)["meals"]]
+    status = db.get_day_status_range(user_id, start, end)
+    out = {}
+    for ds, meals in db.get_meals_logged_range(user_id, start, end).items():
+        missing = [m for m in planned if m not in meals]
+        if missing and status.get(ds) != "complete":
+            out[ds] = missing
+    out.update({ds: "untracked" for ds, st in status.items() if st == "untracked"})
+    return out
+
+
+def _past_deficit(prof, a, eaten, incomplete=False):
+    """A past day's burn and deficit. Nothing logged counts as on budget; so does a day not fully
+    logged, unless what was logged is already over (then the overage counts)."""
     burn = prof["rest"] + (a if a is not None else prof["sedentary"])
-    return burn, (burn - eaten) if eaten is not None else round(WEEKLY_DEFICIT / 7)
+    on_budget = round(WEEKLY_DEFICIT / 7)
+    if eaten is None:
+        return burn, on_budget
+    return burn, min(burn - eaten, on_budget) if incomplete else burn - eaten
 
 
 def week_summary(user_id, day):
     """The week containing `day`, seen from that day: what's banked, what's left, and the
     budgets for that day and the rest of the week.
 
-    Earlier days count what was eaten against what was burned; a day with nothing logged
-    counts as on budget, so a missed log neither helps nor hurts. `day` and later days use
+    Earlier days count what was eaten against what was burned; a day with nothing logged, or
+    not fully logged (incomplete_days), counts as on budget, so a missed log neither helps nor
+    hurts (an overage logged before the gap still counts). `day` and later days use
     estimated burn (recent typical activity, or the day's actual if already higher).
 
     The deficit still needed is this week's goal minus what's banked, plus last week's
@@ -226,6 +252,7 @@ def week_summary(user_id, day):
     food = db.get_food_totals_range(user_id, str(prev_start), str(end))
     vacation = db.get_vacation_range(user_id, str(prev_start), str(end))
     events = events_for(user_id, str(start), str(end))
+    gaps = incomplete_days(user_id, str(prev_start), str(d0 - timedelta(days=1)))
 
     def activity(ds):
         return counted_activity(prof, acts.get(ds), wks.get(ds))
@@ -241,7 +268,7 @@ def week_summary(user_id, day):
         if ds in vacation:
             continue
         prev_days += 1
-        prev_banked += _past_deficit(prof, activity(ds), food[ds]["calories"] if ds in food else None)[1]
+        prev_banked += _past_deficit(prof, activity(ds), food[ds]["calories"] if ds in food else None, ds in gaps)[1]
     carry = min(CARRY_MAX, max(0, round(WEEKLY_DEFICIT * prev_days / 7 - prev_banked)))
 
     days, banked, active_days, ahead = [], 0, 0, []
@@ -255,10 +282,12 @@ def week_summary(user_id, day):
         a = activity(ds)
         eaten = food[ds]["calories"] if ds in food else None
         if cur < d0:
-            burn, deficit = _past_deficit(prof, a, eaten)
+            burn, deficit = _past_deficit(prof, a, eaten, ds in gaps)
             banked += deficit
+            gap = gaps.get(ds)
             days.append({"date": ds, "burn": burn, "eaten": eaten, "deficit": deficit, "logged": eaten is not None,
-                         "event": events.get(ds)})
+                         "event": events.get(ds), "untracked": gap == "untracked",
+                         "missing": gap if isinstance(gap, list) else []})
         else:
             est = prof["rest"] + (max(a or 0, typical) if cur == d0 else typical)
             ahead.append(ds)
@@ -301,3 +330,21 @@ def week_summary(user_id, day):
         "event": today["event"],
     }
     return result
+
+
+def set_day_status(user_id, day, status):
+    """Mark a past day's log "complete" (a missing meal was skipped), "untracked" (counts as on
+    budget), or "auto" (judge it from what was logged)."""
+    db.set_day_status(user_id, day, None if status == "auto" else status)
+    for k in [k for k in _calibration_cache if k[1] == user_id]:
+        _calibration_cache.pop(k, None)
+
+
+def reset_week(user_id, today):
+    """Start the week over: every earlier day this week counts as on budget."""
+    d0 = date.fromisoformat(today)
+    start = d0 - timedelta(days=d0.weekday())
+    days = [str(start + timedelta(days=i)) for i in range((d0 - start).days)]
+    for ds in days:
+        set_day_status(user_id, ds, "untracked")
+    return days

@@ -548,7 +548,11 @@ h+=`<div class="hero">
 if(w&&wt){const pct=Math.max(0,Math.min(100,w.banked/(w.goal||1)*100));
 h+=`<div class="week-strip" onclick="setTab('week')"><div class="ws-top"><span>This week's deficit</span><span><b>${fmtN(w.banked)}</b> / ${fmtN(w.goal)} · ${w.days_left} day${w.days_left===1?'':'s'} left ›</span></div><div class="ws-bar"><div style="width:${pct}%"></div></div>
 ${wt.floor_applied?`<div class="wk-warn">Budget held at your ${fmtN(w.floor)} cal minimum: this week will fall a bit short.</div>`:''}
-${!w.profile_complete?`<div class="wk-warn" onclick="event.stopPropagation();showProfileMenu()">Add sex, birth year and height in Profile for an accurate burn ›</div>`:''}</div>`}
+${!w.profile_complete?`<div class="wk-warn" onclick="event.stopPropagation();showProfileMenu()">Add sex, birth year and height in Profile for an accurate burn ›</div>`:''}</div>`;
+const y=w.days.find(d=>d.date===addDays(wt.date,-1));
+if(y&&y.missing&&y.missing.length)h+=`<div class="card" style="padding:12px 14px"><div class="row-title" style="font-size:14px">Yesterday's ${y.missing.join(' and ')} isn't logged</div>
+<div class="row-sub" style="margin:2px 0 10px">Until it is, yesterday counts as on budget, so it doesn't give you extra calories today.</div>
+<div style="display:flex;gap:8px"><button class="chip" onclick="goLogDay('${y.date}')">Log it</button><button class="chip" onclick="setDayStatus('${y.date}','complete')">I skipped it</button></div></div>`}
 
 // Morning after drinks
 if(T.morning_after&&isToday){
@@ -1473,14 +1477,25 @@ const today=getLocalDate();
 w.days.forEach(d=>{const nm=new Date(d.date+'T12:00:00').toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'});const isT=d.date===today;
 let right='';
 if(d.vacation)right='<span class="row-sub">Vacation</span>';
+else if(d.untracked)right='<div style="text-align:right"><div class="row-sub">not tracked</div><div class="row-sub">on budget</div></div>';
 else if('deficit' in d)right=d.logged?`<div style="text-align:right"><div style="font-weight:700;color:${d.deficit>=0?'#4ADE80':'#F87171'}">${d.deficit>=0?'':'−'}${fmtN(Math.abs(d.deficit))}</div><div class="row-sub">ate ${fmtN(d.eaten)}</div></div>`:'<div class="row-sub">not logged</div>';
 else right=`<div style="text-align:right"><div style="font-weight:700">${fmtN(d.budget)}</div><div class="row-sub">budget${d.floor_applied?' (min)':''}</div></div>`;
-const ev=d.event?`<div><span class="chip" style="padding:3px 9px;font-size:11px;margin-top:5px;cursor:inherit">🍷 ${esc(d.event.label)} +${fmtN(d.event.calories)}</span></div>`:'';
+let ev=d.event?`<div><span class="chip" style="padding:3px 9px;font-size:11px;margin-top:5px;cursor:inherit">🍷 ${esc(d.event.label)} +${fmtN(d.event.calories)}</span></div>`:'';
+if(d.missing&&d.missing.length)ev+=`<div class="row-sub" style="color:#FBBF24;margin-top:4px">No ${d.missing.join(' or ')} logged: counted as on budget</div><div style="display:flex;gap:6px;margin-top:6px"><button class="chip" style="padding:3px 9px;font-size:11px" onclick="event.stopPropagation();goLogDay('${d.date}')">Log it</button><button class="chip" style="padding:3px 9px;font-size:11px" onclick="event.stopPropagation();setDayStatus('${d.date}','complete')">I skipped it</button></div>`;
+if(d.untracked)ev+=`<div style="margin-top:6px"><button class="chip" style="padding:3px 9px;font-size:11px" onclick="event.stopPropagation();setDayStatus('${d.date}','auto')">Count what I logged</button></div>`;
 h+=`<div class="row ${d.date>=today?'tap':''}" ${d.date>=today?`onclick="showEventModal('${d.date}')"`:''} style="${isT?'border-color:rgba(59,130,246,0.35)':''}"><div class="row-main"><div class="row-title">${nm}${isT?' · today':''}</div>${ev}</div>${right}</div>`});
-h+=`<div class="row-sub" style="margin:6px 2px 0">Past days show the deficit (green) or overage (red). Tap an upcoming day to set aside calories for drinks or a dinner out; the other days adjust.</div>`;
+h+=`<div class="row-sub" style="margin:6px 2px 0">Past days show the deficit (green) or overage (red). A day with lunch or dinner missing counts as on budget until you log it or say you skipped it. Tap an upcoming day to set aside calories for drinks or a dinner out; the other days adjust.</div>`;
+if(w.days.some(d=>'deficit' in d))h+=`<button class="btn btn-g btn-full" style="margin-top:10px" id="resetWeek" onclick="resetWeek(this)">↺ Start this week fresh</button>`;
 h+=renderPlanSection();
 return h}
 
+function addDays(ds,n){const d=new Date(ds+'T12:00:00');d.setDate(d.getDate()+n);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')}
+function goLogDay(date){S.logDate=date===getLocalDate()?null:date;setTab('today');loadToday()}
+async function setDayStatus(date,status){try{await apiJ('/api/day-status',{method:'PUT',body:JSON.stringify({date,status})});
+toast(status==='complete'?"Got it: that day counts as logged":status==='auto'?"Counting what you logged":"Marked not tracked",OK);await loadToday()}catch(e){toast(errText(e),BAD)}}
+// Two taps, so a stray tap doesn't wipe the week.
+async function resetWeek(b){if(!b.dataset.armed){b.dataset.armed=1;b.textContent='Tap again: earlier days this week count as on budget';b.style.color='#FBBF24';setTimeout(()=>{if(b.isConnected){delete b.dataset.armed;b.textContent='↺ Start this week fresh';b.style.color=''}},4000);return}
+try{await apiJ('/api/week/reset',{method:'POST'});toast("Week started fresh",OK);await loadToday()}catch(e){toast(errText(e),BAD)}}
 function showEventModal(date){
 const d=S.today?.week?.days?.find(x=>x.date===date);const ev=d?.event;
 const nm=new Date(date+'T12:00:00').toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric'});

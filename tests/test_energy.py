@@ -231,3 +231,40 @@ def test_weight_trend_smooths_a_spike():
     t = energy.weight_trend("alice", day(-3), day(-1))
     assert [x["date"] for x in t] == [day(-3), day(-2), day(-1)]
     assert t[0]["trend"] == 205 and t[1]["trend"] == 205.4 and t[2]["trend"] <= 205.4   # a 4 lb spike moves the trend 0.4
+
+
+def test_a_day_missing_dinner_counts_as_on_budget_until_confirmed(client):
+    set_profile()
+    p = energy.profile("alice", MONDAY)
+    burn = p["rest"] + p["sedentary"]
+    db.add_food_log_entry(day(0), "alice", "lunch", 600, 40, meal_ref="slot:lunch")   # Monday: no dinner logged
+    w = energy.week_summary("alice", day(1))
+    assert w["banked"] == 500 and w["days"][0]["missing"] == ["dinner"]
+    # over budget before the gap: the overage still counts
+    db.add_food_log_entry(day(0), "alice", "big lunch", burn, 40, meal_ref="slot:lunch")
+    assert energy.week_summary("alice", day(1))["banked"] == -600
+    # "I skipped dinner": the day counts as logged
+    login(client, "alice")
+    h = {"X-Timezone": "UTC"}
+    r = client.put("/api/day-status", json={"date": day(0), "status": "complete"}, headers=h)
+    assert r.status_code == 200
+    w = energy.week_summary("alice", day(1))
+    assert w["banked"] == burn - (burn + 600) and w["days"][0]["missing"] == []
+    # days logged before meals were linked are trusted as they are
+    db.add_food_log_entry(day(1), "bob", "everything", burn - 900, 40)
+    set_profile("bob")
+    assert energy.week_summary("bob", day(2))["banked"] == 500 + 900     # Monday unlogged, Tuesday as logged
+
+
+def test_reset_week_makes_earlier_days_on_budget(client):
+    set_profile()
+    for i in range(3):
+        db.add_food_log_entry(day(i), "alice", "half a day", 700, 40, meal_ref="slot:lunch|slot:dinner")
+    assert energy.week_summary("alice", day(3))["banked"] > 3 * 500
+    assert energy.reset_week("alice", day(3)) == [day(0), day(1), day(2)]
+    w = energy.week_summary("alice", day(3))
+    assert w["banked"] == 3 * 500 and all(d["untracked"] for d in w["days"][:3])
+    energy.set_day_status("alice", day(1), "auto")
+    assert not energy.week_summary("alice", day(3))["days"][1]["untracked"]
+    login(client, "alice")
+    assert client.put("/api/day-status", json={"date": "2999-01-01", "status": "complete"}).status_code == 400

@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 import tools
 import recipes
+import energy
 import photos
 import planner
 import usage
@@ -372,6 +373,26 @@ async def get_today(request: Request, client_date: Optional[str] = None):
     out = tools.compute_day(user_id, today)
     photos.attach(get_fridge_id(user_id), entries=out.get("entries"))
     return out
+
+
+class DayStatusRequest(BaseModel):
+    date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    status: Literal["complete", "untracked", "auto"]
+
+@app.put("/api/day-status")
+async def day_status(req: DayStatusRequest, request: Request):
+    """Say whether a past day's log is complete (a missing meal was skipped) or not tracked."""
+    user_id = require_auth(request)
+    if req.date >= get_client_date(request):
+        raise HTTPException(status_code=400, detail="Only past days can be marked.")
+    energy.set_day_status(user_id, req.date, req.status)
+    return {"ok": True}
+
+@app.post("/api/week/reset")
+async def week_reset(request: Request):
+    """Start this week over: the earlier days count as on budget."""
+    user_id = require_auth(request)
+    return {"days": energy.reset_week(user_id, get_client_date(request))}
 
 
 # ── Planned events ──────────────────────────────
