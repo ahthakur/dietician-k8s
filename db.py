@@ -958,6 +958,13 @@ def save_meal_plan(household_id, week_start, plan, grocery, prep):
     conn.close()
 
 
+def delete_meal_plan(household_id, week_start):
+    conn = get_conn()
+    conn.execute("DELETE FROM meal_plans WHERE household_id = ? AND week_start = ?", (household_id, week_start))
+    conn.commit()
+    conn.close()
+
+
 def get_meal_plan(household_id, week_start):
     conn = get_conn()
     row = conn.execute("SELECT * FROM meal_plans WHERE household_id = ? AND week_start = ?",

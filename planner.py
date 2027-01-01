@@ -318,8 +318,12 @@ def _recompute(plan, lib):
                             for ds, slots in plan["meals"].items()}
 
 
-def assemble(user_id, week_start, choice, prefs):
-    """Turn Claude's slot choices into a stored plan with portions, scales and groceries."""
+def assemble(user_id, dates, choice, prefs):
+    """Turn Claude's slot choices for `dates` into stored plans with portions, scales and groceries.
+    The days are merged into the week plan(s) they fall in; other days keep what they had. A
+    week start string plans that whole week."""
+    if isinstance(dates, str):
+        dates = _week_dates(week_start_of(dates))
     hh = _household(user_id)
     members = db.get_household_members(user_id)
     lib = {r["id"]: r for r in db.list_recipes(hh)}
@@ -334,50 +338,84 @@ def assemble(user_id, week_start, choice, prefs):
         lib[rid] = db.get_recipe(hh, rid)
         if nr.get("ref"):
             refs[str(nr["ref"])] = rid
-    meals, cache = {}, {}
-    for i, ds in enumerate(_week_dates(week_start)):
-        day_choice = (choice.get("meals") or {}).get(DAY_NAMES[i]) or {}
-        meals[ds] = {}
-        for meal in prefs["meals"]:
-            pick = day_choice.get(meal)
-            rid = refs.get(str(pick)) if str(pick) in refs else (int(pick) if str(pick).isdigit() else None)
-            if rid not in lib:
-                meals[ds][meal] = None          # eating out, or nothing suitable
-                continue
-            r = lib[rid]
-            meals[ds][meal] = {"recipe_id": rid, "title": r["title"], "portions": _portions(members, r, meal, ds, cache)}
     batch = [refs.get(str(b)) if str(b) in refs else (int(b) if str(b).isdigit() else None)
              for b in (choice.get("batch") or [])]
-    plan = {
-        "meals": meals,
-        "batch": [b for b in batch if b in lib] if choice.get("batch") is not None else None,
-        "notes": str(choice.get("notes") or "")[:1000],
-        "members": [{"user_id": m["google_id"], "name": (m.get("name") or "").split(" ")[0]} for m in members],
-        "bake_day": prefs["bake_day"],
-    }
-    _recompute(plan, lib)
-    over = [f"{DAY_NAMES[date.fromisoformat(ds).weekday()].title()} ({mins} min)"
-            for ds, mins in plan["cook_minutes"].items() if mins > COOK_CAP]
-    if over:
-        plan["notes"] = (plan["notes"] + f" Over the {COOK_CAP}-minute cooking limit: {', '.join(over)}. "
-                         "Swap a fresh dish for a batch one on those days.").strip()
+    batch = [b for b in batch if b in lib]
     prep = [{"title": str(p.get("title") or "")[:120], "detail": str(p.get("detail") or "")[:600],
              "minutes": int(p.get("minutes") or 0) if str(p.get("minutes") or "0").isdigit() else 0}
             for p in (choice.get("prep") or []) if isinstance(p, dict) and p.get("title")][:30]
-    previous = (db.get_meal_plan(hh, week_start) or {}).get("grocery")
-    grocery = build_grocery(user_id, plan, previous)
-    db.save_meal_plan(hh, week_start, plan, grocery, prep)
-    return get_plan(user_id, week_start)
+    weeks = []
+    for ds in dates:
+        if week_start_of(ds) not in weeks:
+            weeks.append(week_start_of(ds))
+    cache = {}
+    for n, ws in enumerate(weeks):
+        stored = _stored(user_id, ws, create=True)
+        plan = stored["plan"]
+        plan["members"] = [{"user_id": m["google_id"], "name": (m.get("name") or "").split(" ")[0]} for m in members]
+        plan["bake_day"] = prefs["bake_day"]
+        for ds in [d for d in dates if week_start_of(d) == ws]:
+            day_choice = (choice.get("meals") or {}).get(DAY_NAMES[date.fromisoformat(ds).weekday()]) or {}
+            plan["meals"][ds] = {}
+            for meal in prefs["meals"]:
+                pick = day_choice.get(meal)
+                rid = refs.get(str(pick)) if str(pick) in refs else (int(pick) if str(pick).isdigit() else None)
+                plan["meals"][ds][meal] = ({"recipe_id": rid, "title": lib[rid]["title"],
+                                            "portions": _portions(members, lib[rid], meal, ds, cache)}
+                                           if rid in lib else None)   # eating out, or nothing suitable
+        if choice.get("batch") is not None:
+            plan["batch"] = sorted(set(plan.get("batch") or []) | set(batch))
+        notes = str(choice.get("notes") or "")[:1000]
+        if n == 0:
+            plan["notes"], week_prep = notes, prep
+        else:
+            week_prep = stored["prep"]
+        _recompute(plan, lib)
+        over = [f"{DAY_NAMES[date.fromisoformat(ds).weekday()].title()} ({mins} min)"
+                for ds, mins in plan["cook_minutes"].items() if mins > COOK_CAP and ds in dates]
+        if over and n == 0:
+            plan["notes"] = (plan["notes"] + f" Over the {COOK_CAP}-minute cooking limit: {', '.join(over)}. "
+                             "Swap a fresh dish for a batch one on those days.").strip()
+        grocery = build_grocery(user_id, plan, stored["grocery"])
+        db.save_meal_plan(hh, ws, plan, grocery, week_prep)
+    return get_plan(user_id, weeks[0])
 
 
-def planning_context(user_id, week_start, notes=""):
-    """What Claude needs to choose the week: library, people, budgets, events, preferences."""
+def clear_plan(user_id, start=None, days=None):
+    """Empty the plan's meals on the chosen days (default: today). Logged food stays logged.
+    A week left with no meals at all is removed, so the plan form shows again."""
+    hh = _household(user_id)
+    dates = plan_dates(user_id, start, days or 1)
+    for ws in sorted({week_start_of(d) for d in dates}):
+        stored = db.get_meal_plan(hh, ws)
+        if not stored:
+            continue
+        plan = stored["plan"]
+        for ds in dates:
+            if ds in plan["meals"]:
+                plan["meals"][ds] = {m: None for m in plan["meals"][ds]}
+        if not any(sl for slots in plan["meals"].values() for sl in slots.values()):
+            db.delete_meal_plan(hh, ws)
+            continue
+        lib = {r["id"]: r for r in db.list_recipes(hh)}
+        _recompute(plan, lib)
+        db.save_meal_plan(hh, ws, plan, build_grocery(user_id, plan, stored["grocery"]), stored["prep"])
+    return get_plan(user_id, dates[0])
+
+
+def planning_context(user_id, dates, notes=""):
+    """What Claude needs to choose the days: library, people, budgets, events, preferences.
+    dates: the days to plan (a week start string means that whole week)."""
+    if isinstance(dates, str):
+        dates = _week_dates(week_start_of(dates))
     hh = _household(user_id)
     prefs = get_prefs(user_id)
     members = db.get_household_members(user_id)
-    lines = [f"WEEK: {week_start} (Monday) to {_week_dates(week_start)[-1]}",
+    bake_in = any(date.fromisoformat(d).weekday() == prefs["bake_day"] for d in dates)
+    lines = [f"DAYS TO PLAN: {len(dates)} day{'s' if len(dates) > 1 else ''}, {dates[0]} to {dates[-1]}",
              f"MEALS TO PLAN EACH DAY: {', '.join(prefs['meals'])} (the household eats them together)",
-             f"COOK/BAKE DAY: {DAY_NAMES[prefs['bake_day']].title()}",
+             f"COOK/BAKE DAY: {DAY_NAMES[prefs['bake_day']].title()}"
+             + ("" if bake_in else " (not one of these days: no batch bake, cook each day within the limit)"),
              f"FOOD PREFERENCES: {prefs['foods'] or 'not given'}"]
     if notes:
         lines.append(f"THIS WEEK'S REQUEST: {notes[:500]}")
@@ -385,15 +423,15 @@ def planning_context(user_id, week_start, notes=""):
     events = {}
     for m in members:
         uid = m["google_id"]
-        budget = recipes.day_budget(uid, max(week_start, get_user_today(uid)))
+        budget = recipes.day_budget(uid, max(dates[0], get_user_today(uid)))
         lines.append(f"- {(m.get('name') or 'member').split(' ')[0]}: ~{budget} cal/day, protein target "
                      f"{m.get('protein_target', 0)} g")
-        for ds, ev in energy.events_for(uid, week_start, _week_dates(week_start)[-1]).items():
+        for ds, ev in energy.events_for(uid, dates[0], dates[-1]).items():
             events.setdefault(ds, set()).add(ev["label"])
-    lines.append("DAYS:")
-    for i, ds in enumerate(_week_dates(week_start)):
+    lines.append("DAYS (plan only these; use \"\" for every slot of the other weekdays):")
+    for ds in dates:
         ev = f" (planned: {', '.join(sorted(events[ds]))})" if ds in events else ""
-        lines.append(f"- {DAY_NAMES[i]} {ds}{ev}")
+        lines.append(f"- {DAY_NAMES[date.fromisoformat(ds).weekday()]} {ds}{ev}")
     routine = [it["name"] for it in prefs["routine"]]
     if routine:
         lines.append(f"ALSO EATEN MOST DAYS, NOT FOR YOU TO PLAN: {', '.join(routine)}")
@@ -414,15 +452,32 @@ def planning_context(user_id, week_start, notes=""):
     return "\n".join(lines)
 
 
-async def generate(user_id, week_start=None, notes=""):
+MAX_PLAN_DAYS = 7
+
+
+def plan_dates(user_id, start=None, days=None, week_start=None):
+    """The days to plan: `days` (1-7) from `start` (default today), or, with neither, the whole
+    week containing week_start."""
+    if start is None and days is None:
+        return _week_dates(week_start_of(week_start or get_user_today(user_id)))
+    try:
+        d0 = date.fromisoformat(start or get_user_today(user_id))
+    except ValueError:
+        raise ToolError("start must be a date, YYYY-MM-DD.")
+    n = max(1, min(int(days or 1), MAX_PLAN_DAYS))
+    return [str(d0 + timedelta(days=i)) for i in range(n)]
+
+
+async def generate(user_id, week_start=None, notes="", start=None, days=None):
+    """Plan the chosen days (any 1-7 in a row) and merge them into the stored week plans."""
     import meal_engine
-    week_start = week_start_of(week_start or get_user_today(user_id))
-    context = planning_context(user_id, week_start, notes)
+    dates = plan_dates(user_id, start, days, week_start)
+    context = planning_context(user_id, dates, notes)
     lib_size = len([r for r in db.list_recipes(_household(user_id)) if not r.get("estimated")])
     choice = await meal_engine.generate_week_plan(context, lib_size)
     if not isinstance(choice, dict) or not choice.get("meals"):
         raise ToolError("Couldn't make a plan this time. Try again.")
-    return assemble(user_id, week_start, choice, get_prefs(user_id))
+    return assemble(user_id, dates, choice, get_prefs(user_id))
 
 
 # Plan generation takes a minute or more (longer than a proxied request may stay open),
@@ -430,7 +485,7 @@ async def generate(user_id, week_start=None, notes=""):
 PLAN_JOBS = {}
 
 
-def start_generate(user_id, week_start=None, notes=""):
+def start_generate(user_id, week_start=None, notes="", start=None, days=None):
     """Start making a plan. Returns the job to poll with plan_job()."""
     import asyncio
     import secrets
@@ -439,14 +494,14 @@ def start_generate(user_id, week_start=None, notes=""):
             return plan_job(user_id, jid)
     job_id = secrets.token_urlsafe(8)
     PLAN_JOBS[job_id] = {"user_id": user_id, "status": "running", "plan": None, "error": None}
-    asyncio.get_running_loop().create_task(_run_generate(job_id, week_start, notes))
+    asyncio.get_running_loop().create_task(_run_generate(job_id, week_start, notes, start, days))
     return plan_job(user_id, job_id)
 
 
-async def _run_generate(job_id, week_start, notes):
+async def _run_generate(job_id, week_start, notes, start=None, days=None):
     job = PLAN_JOBS[job_id]
     try:
-        job["plan"] = await generate(job["user_id"], week_start, notes)
+        job["plan"] = await generate(job["user_id"], week_start, notes, start, days)
         job["status"] = "done"
     except ToolError as e:
         job["status"], job["error"] = "error", str(e)

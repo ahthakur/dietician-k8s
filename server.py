@@ -804,6 +804,12 @@ async def remove_recipe(recipe_id: int, request: Request):
 class PlanGenerateRequest(BaseModel):
     week_start: Optional[str] = None
     notes: str = Field("", max_length=500)
+    start: Optional[str] = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")   # plan `days` days from here
+    days: Optional[int] = Field(None, ge=1, le=7)
+
+class PlanClearRequest(BaseModel):
+    start: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    days: int = Field(1, ge=1, le=7)
 
 class PlanSlotRequest(BaseModel):
     date: str
@@ -917,7 +923,13 @@ async def generate_plan(req: PlanGenerateRequest, request: Request):
     user_id = require_auth(request)
     if not ANTHROPIC_API_KEY:
         raise HTTPException(status_code=500, detail="ANTHROPIC_API_KEY not configured")
-    return planner.start_generate(user_id, req.week_start, req.notes)
+    return planner.start_generate(user_id, req.week_start, req.notes, req.start, req.days)
+
+@app.post("/api/plan/clear")
+async def clear_plan(req: PlanClearRequest, request: Request):
+    """Empty the plan on the chosen days. Logged food stays."""
+    user_id = require_auth(request)
+    return _tool(planner.clear_plan, user_id, req.start, req.days)
 
 @app.get("/api/usage")
 async def api_usage(request: Request, days: int = 30):

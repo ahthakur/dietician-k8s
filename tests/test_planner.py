@@ -281,3 +281,29 @@ def test_receipt_items_tick_the_grocery_list(client):
     assert got == {"Chicken thighs": True, "Green beans": False, "Lemon": False}
     # the Claude-app tool ticks too
     assert tools.add_fridge_items("alice", [{"name": "Lemons"}])["grocery_ticked"] == ["Lemon"]
+
+
+def test_plan_a_few_days_across_weeks_and_clear(household):
+    from datetime import date, timedelta
+    oats, bake, week = household
+    sunday = str(date.fromisoformat(week) + timedelta(days=6))
+    monday = str(date.fromisoformat(week) + timedelta(days=7))
+    ctx = planner.planning_context("alice", [sunday, monday])
+    assert "DAYS TO PLAN: 2 days" in ctx and f"- sunday {sunday}" in ctx and "- tuesday" not in ctx
+    # Sunday is the bake day here; a Tuesday-only plan says there's no bake
+    tue = str(date.fromisoformat(week) + timedelta(days=1))
+    assert "no batch bake" in planner.planning_context("alice", [tue])
+    # a week already planned keeps its other days
+    planner.assemble("alice", week, choice(oats, bake), planner.get_prefs("alice"))
+    c = choice(oats, oats)                                   # everything oats this time
+    p = planner.assemble("alice", [sunday, monday], c, planner.get_prefs("alice"))
+    days = {d["date"]: d for d in p["plan"]["days"]}
+    assert days[sunday]["meals"]["lunch"]["recipe_id"] == oats
+    assert days[week]["meals"]["lunch"]["recipe_id"] == bake            # Monday of this week untouched
+    nxt = planner.get_plan("alice", monday)["plan"]["days"]
+    assert nxt[0]["meals"]["lunch"]["recipe_id"] == oats and nxt[1]["meals"]["lunch"] is None
+    # clearing: one day, then the whole of next week (its plan goes, so the form shows again)
+    p = planner.clear_plan("alice", sunday, 1)
+    assert all(v is None for v in {d["date"]: d for d in p["plan"]["days"]}[sunday]["meals"].values())
+    assert planner.clear_plan("alice", monday, 7)["plan"] is None
+    assert planner.plan_dates("alice", tue, 30)[-1] == str(date.fromisoformat(tue) + timedelta(days=6))   # 7 at most

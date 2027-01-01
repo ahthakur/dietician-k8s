@@ -672,7 +672,7 @@ const D=S.day;
 if(!D||D.date!==day)return h+`<div class="card row-sub">Loading…</div>`;
 if(!D.library_size)h+=`<div class="note-card">📖 <b>Add your recipes to get a plan.</b> Paste Adam Hoad recipe links (as many as you like) in Recipes. Meals here are then picked from them, with your portion worked out.<div style="margin-top:10px"><button class="btn btn-green btn-sm" onclick="setTab('recipes')">Add recipes</button></div></div>`;
 D.items.forEach((it,i)=>{h+=renderPlanItem(it,i,day)});
-if(D.library_size&&!D.has_plan)h+=`<div class="row-sub" style="margin:4px 2px 0">Tap a meal to pick one of your recipes, or <span style="color:var(--green);cursor:pointer" onclick="setTab('week')">plan the whole week</span>.</div>`;
+if(D.library_size&&!D.has_plan)h+=`<div class="row-sub" style="margin:4px 2px 0">Tap a meal to pick one of your recipes, or <span style="color:var(--green);cursor:pointer" onclick="setTab('week')">plan a few days</span>.</div>`;
 if(!D.items.some(x=>x.kind==='routine'))h+=`<div class="row-sub" style="margin:6px 2px 0">Have chai or a shake most days? <span style="color:var(--green);cursor:pointer" onclick="showRoutine()">Add your daily routine</span>.</div>`;
 return h}
 
@@ -1626,7 +1626,7 @@ try{await apiJ("/api/usual-events",{method:"PUT",body:JSON.stringify({events})})
 // ── Meal plan ────────────────────────────────────────
 function renderPlanSection(){
 let h=`<div class="sec-title">Meal plan</div>`;const P=S.plan;
-if(S.planLoading)return h+`<div class="card" style="text-align:center;padding:28px"><div class="spin" style="font-size:28px">🍳</div><div class="row-sub" style="margin-top:10px">Planning your week. This can take up to a minute.</div></div>`;
+if(S.planLoading)return h+`<div class="card" style="text-align:center;padding:28px"><div class="spin" style="font-size:28px">🍳</div><div class="row-sub" style="margin-top:10px">Planning. This can take up to a minute.</div></div>`;
 if(!P)return h+`<div class="card row-sub">Loading…</div>`;
 if(!P.plan)return h+renderPlanForm(P.prefs||{},false);
 const plan=P.plan,days=plan.days,today=getLocalDate();
@@ -1648,32 +1648,50 @@ const g=P.grocery||[];const left=g.filter(x=>!x.checked).length;
 h+=`<div class="sec-title">Grocery list · ${left} to buy <button class="chip" onclick="shareGrocery()">Share</button></div>`;
 let aisle='';g.forEach((x,i)=>{if(x.aisle!==aisle){aisle=x.aisle;h+=`<div class="row-sub" style="margin:12px 2px 6px;text-transform:capitalize;font-weight:700">${esc(aisle)}</div>`}
 h+=`<div class="row tap" onclick="toggleGrocery(${i})"><div class="check ${x.checked?'on':''}">${x.checked?'✓':''}</div><div class="row-main ${x.checked?'done':''}"><div class="row-title" style="font-size:13px">${esc(x.name)}</div><div class="row-sub">${x.grams?fmtN(x.grams)+' g':esc(x.amount||'')}${x.have_grams!=null?` · <span style="color:${x.have_grams>=x.grams*0.9?'var(--green)':'var(--amber)'}">have ~${fmtN(x.have_grams)} g${x.have_grams<x.grams*0.9?`, buy ~${fmtN(Math.ceil((x.grams-x.have_grams)/50)*50)} g more`:''}</span>`:''}${x.recipes.length?' · '+esc(x.recipes.join(', ')):''}</div></div></div>`});
-h+=`<button class="btn btn-g btn-full" style="margin-top:16px" onclick="S.plan={...S.plan,_replan:true};render()">Make a new plan</button>`;
+h+=`<div style="display:flex;gap:8px;margin-top:16px"><button class="btn btn-g" style="flex:1" onclick="S.plan={...S.plan,_replan:true};render()">Plan days…</button><button class="btn btn-g" style="flex:1" onclick="showClearPlan()">Clear plan…</button></div>`;
 if(P._replan)h=`<div class="sec-title">Meal plan</div>`+renderPlanForm(P.prefs||{},true);
 return h}
 
 function renderPlanForm(pr,replan){
 const small=S.recipes&&S.recipes.length<4;
 return `<div class="card">
-<div class="row-title" style="margin-bottom:4px">${replan?'Make a new plan for this week':'No plan for this week yet'}</div>
+<div class="row-title" style="margin-bottom:4px">${replan?'Plan some days':'Plan your meals'}</div>
 <div class="row-sub" style="margin-bottom:6px">Picks dishes from your recipes for breakfast, lunch and dinner, sizes each person's portion to their own budget, and makes one grocery list and a prep schedule.${small?' Your library is small, so it will suggest a few new recipes too (they\'re saved to Recipes).':''}</div>
-<label class="lbl">Foods you eat</label><input class="inp" id="planFoods" value="${esc(pr.foods||'')}" placeholder="e.g. mostly vegetarian, chicken, branzino, sometimes goat">
-<label class="lbl">Cook / bake day</label><select class="inp" id="planBake">${DAYS.map((d,i)=>`<option value="${i}" ${(pr.bake_day??6)==i?'selected':''}>${d}</option>`).join('')}</select>
-<label class="lbl">Anything for this week?</label><input class="inp" id="planNotes" placeholder="e.g. more fish, quick lunches, lighter weekend">
-<button class="btn btn-green btn-full" style="margin-top:16px" onclick="generatePlan()">Plan my week</button>
+<label class="lbl">Foods you eat</label><input class="inp" id="planFoods" value="${esc(S.planFoods??pr.foods??'')}" oninput="S.planFoods=this.value" placeholder="e.g. mostly vegetarian, chicken, branzino, sometimes goat">
+<label class="lbl">Cook / bake day</label><select class="inp" id="planBake" onchange="S.planBake=+this.value">${DAYS.map((d,i)=>`<option value="${i}" ${(S.planBake??pr.bake_day??6)==i?'selected':''}>${d}</option>`).join('')}</select>
+<label class="lbl">How many days?</label><div class="chip-row">${planRanges().map(r=>`<button class="chip ${planRange().key===r.key?'on':''}" onclick="S.planRange='${r.key}';render()">${r.label}</button>`).join('')}</div>
+<label class="lbl">Starting</label><input class="inp" type="date" id="planStart" value="${S.planStart||S.logDate||getLocalDate()}" min="${getLocalDate()}" onchange="S.planStart=this.value;render()">
+<label class="lbl">Anything to keep in mind?</label><input class="inp" id="planNotes" value="${esc(S.planNotes||'')}" oninput="S.planNotes=this.value" placeholder="e.g. more fish, quick lunches, lighter weekend">
+<button class="btn btn-green btn-full" style="margin-top:16px" onclick="generatePlan()">Plan ${planRange().days===1?'1 day':planRange().days+' days'}</button>
 ${replan?`<button class="btn btn-g btn-full" style="margin-top:8px" onclick="delete S.plan._replan;render()">Keep the current plan</button>`:''}
 </div>`}
 
+// How many days to plan: from the start date, at most a week. "Rest of week" runs to Sunday.
+function planRanges(){const st=S.planStart||S.logDate||getLocalDate();const wd=(new Date(st+'T12:00:00').getDay()+6)%7;
+return [{key:'1',label:'Just that day',days:1},{key:'2',label:'2 days',days:2},{key:'3',label:'3 days',days:3},
+{key:'rest',label:`To Sunday (${7-wd})`,days:7-wd},{key:'7',label:'7 days',days:7}]}
+function planRange(){const rs=planRanges();return rs.find(r=>r.key===(S.planRange||'3'))||rs[2]}
 async function generatePlan(){
 const foods=document.getElementById("planFoods").value.trim();const bake=parseInt(document.getElementById("planBake").value);const notes=document.getElementById("planNotes").value.trim();
 S.planLoading=true;render();
 try{await apiJ("/api/plan/prefs",{method:"PUT",body:JSON.stringify({foods,bake_day:bake})});
-let j=await apiJ("/api/plan/generate",{method:"POST",body:JSON.stringify({week_start:S.logDate||getLocalDate(),notes})});
+const start=document.getElementById("planStart").value||getLocalDate(),days=planRange().days;
+let j=await apiJ("/api/plan/generate",{method:"POST",body:JSON.stringify({start,days,notes})});
 for(let i=0;j.status==="running"&&i<120;i++){await new Promise(r=>setTimeout(r,3000));j=await apiJ(`/api/plan/generate/${j.job}`)}
 if(j.status!=="done")throw new Error(j.error||"Still planning. Check the Week tab again in a minute.");
-S.plan=j.plan;toast("Your week is planned",OK);loadRecipes()}catch(e){toast(errText(e),BAD)}
+S.plan=j.plan;S.planDay=start;delete S.planStart;delete S.planNotes;delete S.planFoods;delete S.planBake;toast(days===1?"Planned. The meals are on Today as suggestions.":`Planned ${days} days. The meals show as suggestions until you pick them.`,OK);loadRecipes();loadDay()}catch(e){toast(errText(e),BAD)}
 S.planLoading=false;render()}
 
+function showClearPlan(){const ws=S.plan.week_start,today=getLocalDate(),end=addDays(ws,6);
+const from=today>ws&&today<=end?today:ws,left=Math.round((new Date(end+'T12:00:00')-new Date(from+'T12:00:00'))/864e5)+1;
+const sel=S.planDay||from;const nm=d=>new Date(d+'T12:00:00').toLocaleDateString('en-US',{weekday:'long'});
+document.getElementById("modalContainer").innerHTML=`<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal">
+<h3>Clear the plan</h3><div class="row-sub" style="margin-bottom:12px">The meals go back to empty. Anything you've logged stays logged, and the grocery list updates.</div>
+<button class="menu-btn" onclick="clearPlan('${sel}',1)">Just ${nm(sel)}</button>
+${left>1?`<button class="menu-btn" onclick="clearPlan('${from}',${left})">${from===today?'Today':nm(from)} to Sunday (${left} days)</button>`:''}
+<button class="menu-btn" onclick="clearPlan('${ws}',7)">The whole week</button>
+<button class="btn btn-g btn-full" style="margin-top:8px" onclick="closeModal()">Cancel</button></div></div>`}
+async function clearPlan(start,days){try{S.plan=await apiJ("/api/plan/clear",{method:"POST",body:JSON.stringify({start,days})});closeModal();toast("Plan cleared",OK);loadDay()}catch(e){toast(errText(e),BAD)}}
 async function logPlanned(day,meal){
 try{const r=await apiJ("/api/plan/log",{method:"POST",body:JSON.stringify({date:day,meal})});toast(`Logged ${r.logged.portion} (${fmtN(r.logged.calories)} cal)`,OK);await loadToday();await loadPlan()}catch(e){toast(errText(e),BAD)}}
 

@@ -667,8 +667,8 @@ async def extract_recipe(text: str = "", image_b64: str = "", media_type: str = 
 
 # ── Weekly meal plan ────────────────────────────
 
-WEEK_PLAN_PROMPT = """You plan a week of home cooking for a household trying to lose 1 lb a week each without
-feeling deprived. They cook mostly once a week (the cook/bake day) and eat together. The app sizes each person's
+WEEK_PLAN_PROMPT = """You plan home cooking for the DAYS TO PLAN (one day up to a week) for a household trying to
+lose 1 lb a week each without feeling deprived. They cook mostly once a week (the cook/bake day) and eat together. The app sizes each person's
 portion from their own calorie budget, so you only choose WHICH dish goes in each meal slot.
 
 Respond with this JSON:
@@ -681,14 +681,17 @@ Respond with this JSON:
 
 Rules:
 - Each meal slot is a recipe id as a string ("7"), a new recipe's ref ("new1"), or "" for no dish.
-- Plan exactly the meals listed under MEALS TO PLAN for every day; use "" for the other meal slots.
+- Plan exactly the meals listed under MEALS TO PLAN for each of the DAYS; use "" for the other meal slots, and
+  for every slot of the weekdays that aren't among the DAYS.
 - Keep prep details and notes short (one or two sentences each).
 - "batch": ids of the dishes made in bulk on the cook day and eaten as leftovers. Every other dish is cooked fresh
   on the day it's eaten and costs its cook_minutes that day.
 - COOKING LIMIT: fresh cooking on any day except the cook day must total at most {cap} minutes (each recipe's
   minutes are in the library). Lean on batch dishes and quick recipes (shakes, overnight oats, salads) to fit.
-- Use recipe ids from the library. Use 3-6 different dishes in the week and repeat them.
+- Use recipe ids from the library. Over a week use 3-6 different dishes and repeat them; for a day or two, fewer.
   Prefer dishes that share ingredients so the grocery list stays short.
+- If the cook day isn't one of the DAYS, there's no batch bake: leave "batch" empty, keep each day's cooking within
+  the limit (a dish cooked one day can be eaten again the next), and make "prep" the cooking for those days.
 - Put bakes and batch dishes on the cook day's prep. Cooked food keeps about 4 days in the fridge: in the prep
   steps, say which portions to freeze for later in the week (Thursday on), or suggest a short midweek top-up.
 - IN THE FRIDGE lists what the household already bought, with amounts. Build the week, and the cook day's bake
