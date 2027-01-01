@@ -531,14 +531,23 @@ Return ONLY valid JSON, no markdown fences:
 
 async def analyze_receipt_photo(image_b64: str, media_type: str) -> dict:
     """Analyze a grocery receipt photo to extract purchased items."""
-    prompt = """Analyze this grocery store receipt. Extract every food/grocery item.
+    prompt = """Analyze this grocery store receipt. Extract every food item (skip non-food like paper towels).
 Translate abbreviated names to clear names.
 Categorize each item as one of: produce, dairy, protein, pantry, frozen, beverages, other.
+
+The quantity is used to plan meals, so give an AMOUNT, not a count of packs:
+- Meat, fish and loose produce: a weight, e.g. "2.4 lb (1.1 kg)". If the receipt prints the weight or a
+  price per lb, use it. If it only prints a price (common at Costco and other warehouse stores), estimate the
+  weight from the price and the store's usual pack size and per-lb price, and start it with "~",
+  e.g. "~4 lb (1.8 kg)". A count of 2 packs doubles it.
+- Counted produce (bananas, onions, cucumbers): the count and about how much it weighs, e.g. "8 (~1.6 kg)".
+- Packaged goods: the pack size, e.g. "1 gal", "2 x 8 oz", "24 oz loaf".
+Always include the metric weight or volume in brackets when you give lb or oz.
 Return ONLY valid JSON, no markdown fences:
 {
   "store": "Store name or unknown",
   "items": [
-    {"name": "Boneless Chicken Breast", "quantity": "2 lbs", "price": "8.99", "category": "protein"}
+    {"name": "Organic Boneless Skinless Chicken Thighs", "quantity": "~4 lb (1.8 kg)", "price": "27.99", "category": "protein"}
   ],
   "total": "45.67",
   "date": "2026-04-22"
@@ -674,6 +683,11 @@ Rules:
   Prefer dishes that share ingredients so the grocery list stays short.
 - Put bakes and batch dishes on the cook day's prep. Cooked food keeps about 4 days in the fridge: in the prep
   steps, say which portions to freeze for later in the week (Thursday on), or suggest a short midweek top-up.
+- IN THE FRIDGE lists what the household already bought, with amounts. Build the week, and the cook day's bake
+  above all, around it: choose recipes that use those proteins and fresh produce before they spoil, and enough
+  of them to use the amounts bought (1.8 kg of chicken thighs is about two batches of a recipe with 900 g). In
+  the prep steps, say which fridge items go into which dish and how much. Fish and fresh produce first: they
+  keep the shortest. Don't plan around snacks, drinks or condiments in the fridge.
 - Respect food preferences. Favour high-protein, high-fiber dishes; on a day after drinks favour light,
   high-protein, high-fiber dishes.
 - A meal slot with a planned night out or dinner out: use "" for that slot.

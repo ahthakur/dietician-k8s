@@ -225,3 +225,31 @@ def test_week_plan_schema_within_api_limits():
                 walk(v, path)
     walk(meal_engine.WEEK_PLAN_SCHEMA)
     assert len(unions) <= 16 and len(optional) <= 24, (unions, optional)
+
+
+def test_fridge_amounts_reach_the_plan_and_the_grocery_list():
+    import planner
+    assert planner.fridge_grams("~4 lb (1.8 kg)") == 1800
+    assert planner.fridge_grams("2 x 8 oz") == 454
+    assert planner.fridge_grams("8 (~1.6 kg)") == 1600
+    assert planner.fridge_grams("1") is None
+    db.add_fridge_items_bulk(db.get_fridge_id("alice"), [
+        {"name": "Chicken thighs", "quantity": "~4 lb (1.8 kg)", "category": "protein"},
+        {"name": "Spinach", "quantity": "1", "category": "produce"}])
+    ctx = planner.planning_context("alice", "2026-12-28")
+    assert "IN THE FRIDGE" in ctx and "- Chicken thighs: ~4 lb (1.8 kg) [protein]" in ctx
+
+
+def test_grocery_counts_how_much_is_in_the_fridge():
+    import planner
+    rid = recipes.save_recipe("alice", {"title": "Thigh bake", "servings": 4, "tags": ["dinner"], "ingredients": [
+        {"name": "Chicken thighs", "amount": "1 kg", "grams": 1000, "aisle": "protein", "calories": 1800,
+         "protein": 180, "fiber": 0}], "steps": ["Bake"]})["id"]
+    plan = {"meals": {"2026-12-28": {"dinner": {"recipe_id": rid, "portions": {"alice": {"fraction": 2.0}}}}}}
+    fid = db.get_fridge_id("alice")
+    db.add_fridge_items_bulk(fid, [{"name": "Chicken thighs", "quantity": "~4 lb (1.8 kg)", "category": "protein"}])
+    row = planner.build_grocery("alice", plan)[0]
+    assert row["grams"] == 2000 and row["have_grams"] == 1800 and row["checked"]        # 90% is enough
+    db.add_fridge_items_bulk(fid, [{"name": "Chicken thighs", "quantity": "1 lb (450 g)", "category": "protein"}])
+    row = planner.build_grocery("alice", plan)[0]
+    assert row["have_grams"] == 450 and not row["checked"]

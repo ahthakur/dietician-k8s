@@ -161,6 +161,22 @@ def _week_dates(week_start):
 
 # ── Building the plan from Claude's choices ─────
 
+_WEIGHT = re.compile(r"(\d+(?:\.\d+)?)\s*(kg|g|lbs?|oz)\b", re.I)
+_TO_G = {"kg": 1000, "g": 1, "lb": 453.6, "lbs": 453.6, "oz": 28.35}
+
+
+def fridge_grams(quantity):
+    """Grams in a fridge item's quantity text ("~4 lb (1.8 kg)" -> 1800), or None if it gives no weight.
+    Prefers the metric figure; a leading "2 x" multiplies."""
+    found = _WEIGHT.findall(quantity or "")
+    if not found:
+        return None
+    metric = [(n, u) for n, u in found if u.lower() in ("kg", "g")]
+    n, u = (metric or found)[0]
+    mult = re.match(r"\s*~?\s*(\d+)\s*x\s", quantity or "", re.I)
+    return round(float(n) * _TO_G[u.lower()] * (int(mult.group(1)) if mult else 1))
+
+
 def build_grocery(user_id, plan, previous=None):
     """Combined ingredient list for the week from the slots and members' portions.
 
@@ -188,14 +204,20 @@ def build_grocery(user_id, plan, previous=None):
                 it["recipes"].append(r["title"])
             if ing["amount"] and not ing["grams"]:
                 it["amounts"].append(ing["amount"])
-    fridge = {f["name"].strip().lower() for f in db.get_fridge_items(db.get_fridge_id(user_id))}
+    fridge = {f["name"].strip().lower(): fridge_grams(f.get("quantity")) for f in db.get_fridge_items(db.get_fridge_id(user_id))}
     ticked = {g["name"].strip().lower(): g["checked"] for g in (previous or [])}
     out = []
     for key, it in items.items():
         grams = int(math.ceil(it["grams"] / 10) * 10) if it["grams"] else 0
-        out.append({"name": it["name"], "grams": grams, "aisle": it["aisle"], "recipes": it["recipes"],
-                    "amount": ", ".join(it["amounts"][:2]),
-                    "checked": ticked.get(key, any(key in f or f in key for f in fridge))})
+        have = [g for f, g in fridge.items() if key in f or f in key]
+        row = {"name": it["name"], "grams": grams, "aisle": it["aisle"], "recipes": it["recipes"],
+               "amount": ", ".join(it["amounts"][:2])}
+        in_fridge = bool(have)
+        if have and grams and all(g is not None for g in have):
+            row["have_grams"] = sum(have)                 # known amount: only enough of it counts as had
+            in_fridge = row["have_grams"] >= grams * 0.9
+        row["checked"] = ticked.get(key, in_fridge)
+        out.append(row)
     order = {a: i for i, a in enumerate(recipes.AISLES)}
     return sorted(out, key=lambda g: (order.get(g["aisle"], 99), g["name"].lower()))
 
@@ -321,6 +343,11 @@ def planning_context(user_id, week_start, notes=""):
     routine = [it["name"] for it in prefs["routine"]]
     if routine:
         lines.append(f"ALSO EATEN MOST DAYS, NOT FOR YOU TO PLAN: {', '.join(routine)}")
+    fridge = db.get_fridge_items(db.get_fridge_id(user_id))
+    if fridge:
+        lines.append("IN THE FRIDGE (already bought; plan around these, amounts are estimates where marked ~):")
+        lines += [f"- {f['name']}" + (f": {f['quantity']}" if f.get("quantity") else "")
+                  + (f" [{f['category']}]" if f.get("category") not in (None, "", "other") else "") for f in fridge]
     lib = [r for r in db.list_recipes(hh) if not r.get("estimated")]
     lines.append(f"RECIPE LIBRARY ({len(lib)}): recipes tagged breakfast also work as a snack (the app sizes the portion).")
     for r in lib:

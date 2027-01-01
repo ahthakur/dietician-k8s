@@ -1422,7 +1422,7 @@ let rows='';
 items.forEach((item,i)=>{
 const name=item.name||'';
 const qty=item.quantity||'';
-rows+=`<div class="scan-row" data-idx="${i}">
+rows+=`<div class="scan-row" data-idx="${i}" data-cat="${esc(item.category||'other')}">
 <input class="scan-name" value="${name.replace(/"/g,'&quot;')}" placeholder="Item name">
 <input class="scan-qty" value="${qty.replace(/"/g,'&quot;')}" placeholder="Qty">
 <button class="scan-del" onclick="this.parentElement.remove()">×</button>
@@ -1430,7 +1430,7 @@ rows+=`<div class="scan-row" data-idx="${i}">
 
 mc.innerHTML=`<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal">
 <h3>${source==='receipt'?'Review Receipt Items':'Review Fridge Items'}${store?' from '+store:''}</h3>
-<div style="font-size:12px;color:rgba(255,255,255,0.35);margin-bottom:14px">${items.length} items found. Edit names and quantities, remove unwanted items.</div>
+<div style="font-size:12px;color:rgba(255,255,255,0.35);margin-bottom:14px">${items.length} items found. Amounts starting with ~ are estimated from the price: fix them from the pack labels if you can, since meal plans use them.</div>
 <div id="scanItemsList">${rows}</div>
 <button class="btn btn-g btn-sm" style="margin-top:4px;margin-bottom:16px" onclick="addScanRow()">+ Add Item</button>
 <button class="btn btn-green btn-full" onclick="confirmScan('${source}','${(store||'').replace(/'/g,"\\'")}')">Confirm ${items.length} Items</button>
@@ -1449,7 +1449,7 @@ const items=[];
 rows.forEach(row=>{
 const name=row.querySelector(".scan-name")?.value.trim();
 const qty=row.querySelector(".scan-qty")?.value.trim()||"";
-if(name)items.push({name,quantity:qty,category:"other"})});
+if(name)items.push({name,quantity:qty,category:row.dataset.cat||"other"})});
 closeModal();
 if(items.length===0){toast("No items to add","rgba(239,68,68,0.9)");return}
 try{await api("/api/fridge/bulk",{method:"POST",body:JSON.stringify({items,source,store})});
@@ -1548,7 +1548,7 @@ if(P.prep&&P.prep.length){h+=`<div class="sec-title">Prep schedule</div><div cla
 const g=P.grocery||[];const left=g.filter(x=>!x.checked).length;
 h+=`<div class="sec-title">Grocery list · ${left} to buy <button class="chip" onclick="shareGrocery()">Share</button></div>`;
 let aisle='';g.forEach((x,i)=>{if(x.aisle!==aisle){aisle=x.aisle;h+=`<div class="row-sub" style="margin:12px 2px 6px;text-transform:capitalize;font-weight:700">${esc(aisle)}</div>`}
-h+=`<div class="row tap" onclick="toggleGrocery(${i})"><div class="check ${x.checked?'on':''}">${x.checked?'✓':''}</div><div class="row-main ${x.checked?'done':''}"><div class="row-title" style="font-size:13px">${esc(x.name)}</div><div class="row-sub">${x.grams?fmtN(x.grams)+' g':esc(x.amount||'')}${x.recipes.length?' · '+esc(x.recipes.join(', ')):''}</div></div></div>`});
+h+=`<div class="row tap" onclick="toggleGrocery(${i})"><div class="check ${x.checked?'on':''}">${x.checked?'✓':''}</div><div class="row-main ${x.checked?'done':''}"><div class="row-title" style="font-size:13px">${esc(x.name)}</div><div class="row-sub">${x.grams?fmtN(x.grams)+' g':esc(x.amount||'')}${x.have_grams!=null?` · <span style="color:${x.have_grams>=x.grams*0.9?'#4ADE80':'#FBBF24'}">have ~${fmtN(x.have_grams)} g${x.have_grams<x.grams*0.9?`, buy ~${fmtN(Math.ceil((x.grams-x.have_grams)/50)*50)} g more`:''}</span>`:''}${x.recipes.length?' · '+esc(x.recipes.join(', ')):''}</div></div></div>`});
 h+=`<button class="btn btn-g btn-full" style="margin-top:16px" onclick="S.plan={...S.plan,_replan:true};render()">Make a new plan</button>`;
 if(P._replan)h=`<div class="sec-title">Meal plan</div>`+renderPlanForm(P.prefs||{},true);
 return h}
